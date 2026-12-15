@@ -11,7 +11,7 @@ AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
     getConstrainer()->setFixedAspectRatio(
         static_cast<double>(qs61ui::Qs61Panel::kLogicalW) /
         static_cast<double>(qs61ui::Qs61Panel::kCompactH));
-    setResizeLimits(880, 385, 1920, 1200);
+    setResizeLimits(960, 400, 2160, 1275);
     setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
 }
 
@@ -23,13 +23,13 @@ void AlesisQs61Editor::setInspectorVisible(bool visible) {
     const int logicalH = visible ? qs61ui::Qs61Panel::kExpandedH : qs61ui::Qs61Panel::kCompactH;
     const double ratio = static_cast<double>(qs61ui::Qs61Panel::kLogicalW) / static_cast<double>(logicalH);
     getConstrainer()->setFixedAspectRatio(ratio);
-    const int curW = std::max(880, getWidth());
+    const int curW = std::max(960, getWidth());
     const int newH = static_cast<int>(std::lround(static_cast<double>(curW) / ratio));
     setSize(curW, newH);
 }
 
 void AlesisQs61Editor::paint(juce::Graphics& g) {
-    g.fillAll(juce::Colour(0xFF0E1116));
+    g.fillAll(juce::Colour(qs61ui::HardwarePalette::kOuterBg));
 }
 
 void AlesisQs61Editor::resized() {

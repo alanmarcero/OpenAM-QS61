@@ -1,6 +1,7 @@
 #include "Qs61LcdView.h"
+#include <algorithm>
 #include <array>
-#include <cstring>
+#include <cstddef>
 
 namespace qs61ui {
 
@@ -107,8 +108,141 @@ const uint8_t* lookupFont5x7(uint8_t code) {
         { 0x00, 0x04, 0x02, 0x1F, 0x02, 0x04, 0x00 }, // 0x7E right arrow
         { 0x00, 0x04, 0x08, 0x1F, 0x08, 0x04, 0x00 }  // 0x7F left arrow
     };
-    if (code >= 0x20 && code <= 0x7F) return kFont[code - 0x20];
+    if (code >= 0x20 && code <= 0x7F) {
+        return kFont[code - 0x20];
+    }
     return kBlank;
+}
+
+void paintGeneralMidiMark(juce::Graphics& g, juce::Rectangle<float> r) {
+    g.setColour(juce::Colour(0xFFBAC3CE));
+    g.setFont(juce::FontOptions(5.6f, juce::Font::bold));
+    g.drawText("GENERAL", r.withHeight(6.5f), juce::Justification::centred, false);
+    g.setFont(juce::FontOptions(7.6f, juce::Font::bold));
+    g.drawText("MIDI", r.withTrimmedTop(5.5f).withHeight(8.0f), juce::Justification::centred, false);
+    g.fillRect(r.getX() + 3.0f, r.getBottom() - 2.0f, r.getWidth() - 6.0f, 1.3f);
+}
+
+void paintBezelSilkscreen(juce::Graphics& g, juce::Rectangle<float> bezel, juce::Rectangle<float> glass, float leftSplitX, float barLeftX) {
+    const juce::Colour ink(0xFFC2CBD6);
+    const juce::Colour rule(0xFF6B7482);
+
+    // Top-left GENERAL MIDI logo (authentic QS6.1 LCD bezel)
+    paintGeneralMidiMark(g, { glass.getX() + 4.0f, bezel.getY() + 5.5f, 36.0f, 16.0f });
+
+    // Top-right two-tier legend above the dot-matrix & ABCD bars
+    const float topY1 = bezel.getY() + 4.5f;
+    const float topY2 = bezel.getY() + 13.5f;
+    const float rightL = leftSplitX + 2.0f;
+    const float rightR = glass.getRight();
+
+    g.setFont(juce::FontOptions(6.3f, juce::Font::bold));
+    g.setColour(ink);
+    g.drawText("EDIT MODE", juce::Rectangle<float>(rightL, topY1, (barLeftX - rightL), 8.0f), juce::Justification::centred, false);
+    g.drawText("PAGE", juce::Rectangle<float>(barLeftX - 2.0f, topY1, (rightR - barLeftX) + 4.0f, 8.0f), juce::Justification::centred, false);
+
+    g.setColour(rule);
+    g.fillRect(rightL, bezel.getY() + 12.8f, rightR - rightL, 0.7f);
+
+    g.setColour(ink);
+    g.drawText("NAME", juce::Rectangle<float>(rightL, topY2, (barLeftX - rightL) * 0.58f, 8.0f), juce::Justification::centred, false);
+    g.drawText("CLP SEQ TRN", juce::Rectangle<float>(rightL + (barLeftX - rightL) * 0.52f, topY2, (barLeftX - rightL) * 0.48f, 8.0f), juce::Justification::centredRight, false);
+    g.drawText("A B C D", juce::Rectangle<float>(barLeftX, topY2, rightR - barLeftX, 8.0f), juce::Justification::centred, false);
+
+    g.setColour(rule);
+    g.fillRect(rightL, bezel.getY() + 21.8f, rightR - rightL, 0.7f);
+
+    // Bottom bezel silkscreen: MODE (left) + MIDI CHANNEL (right)
+    const float botRuleY = glass.getBottom() + 4.5f;
+    g.setColour(rule);
+    g.fillRect(glass.getX(), botRuleY, leftSplitX - glass.getX() - 4.0f, 0.7f);
+    g.fillRect(rightL, botRuleY, rightR - rightL, 0.7f);
+
+    g.setColour(ink);
+    g.setFont(juce::FontOptions(6.5f, juce::Font::bold));
+    g.drawText("MODE", juce::Rectangle<float>(glass.getX(), botRuleY + 1.5f, leftSplitX - glass.getX() - 4.0f, 9.0f), juce::Justification::centred, false);
+    g.drawText("MIDI CHANNEL", juce::Rectangle<float>(rightL, botRuleY + 1.5f, rightR - rightL, 9.0f), juce::Justification::centred, false);
+}
+
+std::array<std::array<uint8_t, 16>, 2> resolveDisplayLines(const qs61::LcdSnapshot& lcd, bool romLoaded) {
+    if (romLoaded) {
+        return lcd.rawCodes;
+    }
+    std::array<std::array<uint8_t, 16>, 2> fallback{};
+    const char* s0 = "ALESIS QS6.1    ";
+    const char* s1 = "DROP ROM FILE   ";
+    for (size_t i = 0; i < 16; ++i) {
+        fallback[0][i] = static_cast<uint8_t>(s0[i]);
+        fallback[1][i] = static_cast<uint8_t>(s1[i]);
+    }
+    return fallback;
+}
+
+uint8_t sampleGlyphRowBits(
+    const qs61::LcdSnapshot& lcd,
+    bool romLoaded,
+    int row,
+    int col,
+    uint8_t code,
+    int pixelRow) {
+
+    if (romLoaded && !lcd.displayOn) {
+        return 0u;
+    }
+    if (romLoaded && lcd.cursorOn && row == lcd.cursorRow && col == lcd.cursorCol && pixelRow == 7) {
+        return 0x1Fu;
+    }
+    if (code < 8u) {
+        return lcd.cgram[static_cast<size_t>(code * 8 + pixelRow)] & 0x1Fu;
+    }
+    if (pixelRow >= 7) {
+        return 0u;
+    }
+    return lookupFont5x7(code)[pixelRow] & 0x1Fu;
+}
+
+void paintLitOrGhostRect(
+    juce::Graphics& g,
+    float x,
+    float y,
+    float w,
+    float h,
+    bool on,
+    juce::Colour inkCol,
+    juce::Colour shadowCol,
+    juce::Colour ghostCol) {
+
+    if (!on) {
+        g.setColour(ghostCol);
+        g.fillRect(x, y, w, h);
+        return;
+    }
+    g.setColour(shadowCol);
+    g.fillRect(x + 0.45f, y + 0.45f, w, h);
+    g.setColour(inkCol);
+    g.fillRect(x, y, w, h);
+}
+
+void paintMidiChannelCircle(
+    juce::Graphics& g,
+    juce::Rectangle<float> circle,
+    int channelNum,
+    bool active,
+    juce::Colour inkCol,
+    juce::Colour ghostCol,
+    juce::Colour glassBgCol) {
+
+    if (active) {
+        g.setColour(inkCol);
+        g.fillEllipse(circle);
+        g.setColour(glassBgCol);
+        g.drawText(juce::String(channelNum), circle, juce::Justification::centred, false);
+        return;
+    }
+    g.setColour(ghostCol.brighter(0.15f));
+    g.drawEllipse(circle.reduced(0.4f), 0.7f);
+    g.setColour(inkCol.withAlpha(0.55f));
+    g.drawText(juce::String(channelNum), circle, juce::Justification::centred, false);
 }
 
 } // namespace
@@ -118,227 +252,292 @@ void Qs61LcdView::paintSevenSegDigit(
     juce::Rectangle<float> r,
     uint8_t mask,
     juce::Colour onCol,
+    juce::Colour shadowCol,
     juce::Colour offCol) {
 
     const float x = r.getX();
     const float y = r.getY();
     const float w = r.getWidth();
     const float h = r.getHeight();
-    const float t = std::max(2.0f, w * 0.16f);
-    const float gap = t * 0.35f;
+    const float t = std::max(2.0f, w * 0.175f);
+    const float gap = t * 0.34f;
     const float midY = y + h * 0.5f;
+    const float slant = w * 0.06f;
 
-    auto drawSeg = [&](bool on, const juce::Path& p) {
-        g.setColour(on ? onCol : offCol);
-        g.fillPath(p);
+    auto skew = [&](float px, float py) -> juce::Point<float> {
+        const float rel = (py - (y + h * 0.5f)) / std::max(1.0f, h);
+        return { px - rel * slant, py };
     };
 
     auto hSeg = [&](float sy) {
         juce::Path p;
-        const float x0 = x + t * 0.7f;
-        const float x1 = x + w - t * 0.7f;
-        p.startNewSubPath(x0, sy);
-        p.lineTo(x0 + t * 0.55f, sy - t * 0.5f);
-        p.lineTo(x1 - t * 0.55f, sy - t * 0.5f);
-        p.lineTo(x1, sy);
-        p.lineTo(x1 - t * 0.55f, sy + t * 0.5f);
-        p.lineTo(x0 + t * 0.55f, sy + t * 0.5f);
+        const float x0 = x + t * 0.65f;
+        const float x1 = x + w - t * 0.65f;
+        const auto p0 = skew(x0, sy);
+        const auto p1 = skew(x0 + t * 0.52f, sy - t * 0.48f);
+        const auto p2 = skew(x1 - t * 0.52f, sy - t * 0.48f);
+        const auto p3 = skew(x1, sy);
+        const auto p4 = skew(x1 - t * 0.52f, sy + t * 0.48f);
+        const auto p5 = skew(x0 + t * 0.52f, sy + t * 0.48f);
+        p.startNewSubPath(p0);
+        p.lineTo(p1);
+        p.lineTo(p2);
+        p.lineTo(p3);
+        p.lineTo(p4);
+        p.lineTo(p5);
         p.closeSubPath();
         return p;
     };
 
     auto vSeg = [&](float sx, float y0, float y1) {
         juce::Path p;
-        p.startNewSubPath(sx, y0);
-        p.lineTo(sx + t * 0.5f, y0 + t * 0.55f);
-        p.lineTo(sx + t * 0.5f, y1 - t * 0.55f);
-        p.lineTo(sx, y1);
-        p.lineTo(sx - t * 0.5f, y1 - t * 0.55f);
-        p.lineTo(sx - t * 0.5f, y0 + t * 0.55f);
+        const auto p0 = skew(sx, y0);
+        const auto p1 = skew(sx + t * 0.48f, y0 + t * 0.52f);
+        const auto p2 = skew(sx + t * 0.48f, y1 - t * 0.52f);
+        const auto p3 = skew(sx, y1);
+        const auto p4 = skew(sx - t * 0.48f, y1 - t * 0.52f);
+        const auto p5 = skew(sx - t * 0.48f, y0 + t * 0.52f);
+        p.startNewSubPath(p0);
+        p.lineTo(p1);
+        p.lineTo(p2);
+        p.lineTo(p3);
+        p.lineTo(p4);
+        p.lineTo(p5);
         p.closeSubPath();
         return p;
     };
 
-    drawSeg((mask & 1) != 0,  hSeg(y + t * 0.55f));                         // a
-    drawSeg((mask & 2) != 0,  vSeg(x + w - t * 0.55f, y + gap, midY - gap));// b
-    drawSeg((mask & 4) != 0,  vSeg(x + w - t * 0.55f, midY + gap, y + h - gap)); // c
-    drawSeg((mask & 8) != 0,  hSeg(y + h - t * 0.55f));                     // d
-    drawSeg((mask & 16) != 0, vSeg(x + t * 0.55f, midY + gap, y + h - gap));// e
-    drawSeg((mask & 32) != 0, vSeg(x + t * 0.55f, y + gap, midY - gap));    // f
-    drawSeg((mask & 64) != 0, hSeg(midY));                                  // g
+    auto drawSeg = [&](bool on, const juce::Path& p) {
+        if (!on) {
+            g.setColour(offCol);
+            g.fillPath(p);
+            return;
+        }
+        g.setColour(shadowCol);
+        g.fillPath(p, juce::AffineTransform::translation(0.8f, 0.9f));
+        g.setColour(onCol);
+        g.fillPath(p);
+    };
+
+    drawSeg((mask & 1) != 0,  hSeg(y + t * 0.52f));
+    drawSeg((mask & 2) != 0,  vSeg(x + w - t * 0.52f, y + gap, midY - gap));
+    drawSeg((mask & 4) != 0,  vSeg(x + w - t * 0.52f, midY + gap, y + h - gap));
+    drawSeg((mask & 8) != 0,  hSeg(y + h - t * 0.52f));
+    drawSeg((mask & 16) != 0, vSeg(x + t * 0.52f, midY + gap, y + h - gap));
+    drawSeg((mask & 32) != 0, vSeg(x + t * 0.52f, y + gap, midY - gap));
+    drawSeg((mask & 64) != 0, hSeg(midY));
 }
 
 void Qs61LcdView::paint(
     juce::Graphics& g,
-    juce::Rectangle<float> bounds,
+    juce::Rectangle<float> bezelBounds,
     const qs61::LcdSnapshot& lcd,
     const qs61::Qs61LcdGlassState& glass,
     bool romLoaded) {
 
-    // Outer recessed acrylic bezel
-    g.setColour(juce::Colour(0xFF0A0D11));
-    g.fillRoundedRectangle(bounds, 7.0f);
-    g.setColour(juce::Colour(0xFF2D3542));
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 7.0f, 1.2f);
+    // 1. Raised glossy black smoked-acrylic Alesis LCD bezel with soft chassis shadow
+    g.setColour(juce::Colour(0xAA000000));
+    g.fillRoundedRectangle(bezelBounds.translated(0.0f, 2.5f).expanded(1.0f), 5.0f);
 
-    // Inner backlit cyan-emerald LCD glass
-    auto screen = bounds.reduced(6.0f);
-    juce::ColourGradient bg(
-        juce::Colour(0xFF0A3236), screen.getCentreX(), screen.getY(),
-        juce::Colour(0xFF061E22), screen.getCentreX(), screen.getBottom(),
+    juce::ColourGradient bezelGrad(
+        juce::Colour(0xFF1A1D22), bezelBounds.getCentreX(), bezelBounds.getY(),
+        juce::Colour(0xFF0A0B0E), bezelBounds.getCentreX(), bezelBounds.getBottom(),
         false);
-    g.setGradientFill(bg);
-    g.fillRoundedRectangle(screen, 4.0f);
+    g.setGradientFill(bezelGrad);
+    g.fillRoundedRectangle(bezelBounds, 4.5f);
 
-    // Subtle top backlight sheen
-    juce::ColourGradient glow(
-        juce::Colour(0x2856FFE0), screen.getCentreX(), screen.getY(),
-        juce::Colour(0x0056FFE0), screen.getCentreX(), screen.getY() + screen.getHeight() * 0.55f,
+    g.setColour(juce::Colour(0x38FFFFFF));
+    g.drawRoundedRectangle(bezelBounds.reduced(0.5f), 4.5f, 1.0f);
+    g.setColour(juce::Colour(0xFF050608));
+    g.drawRoundedRectangle(bezelBounds.reduced(1.5f), 4.0f, 1.0f);
+
+    // 2. Recessed backlit yellow-green Alesis LCD window
+    juce::Rectangle<float> glassRect(
+        bezelBounds.getX() + 10.0f,
+        bezelBounds.getY() + 24.0f,
+        bezelBounds.getWidth() - 20.0f,
+        bezelBounds.getHeight() - 42.0f);
+
+    // Dark recessed cavity frame around glass
+    g.setColour(juce::Colour(0xFF060A05));
+    g.fillRoundedRectangle(glassRect.expanded(1.5f), 2.5f);
+
+    // Luminous warm lime-emerald Alesis backlight (radial glow from center + subtle vertical diffusion)
+    juce::ColourGradient backlight(
+        juce::Colour(0xFFAAD94E), glassRect.getCentreX(), glassRect.getCentreY(),
+        juce::Colour(0xFF6EA32B), glassRect.getX(), glassRect.getBottom(),
+        true);
+    backlight.addColour(0.55, juce::Colour(0xFF93C63E));
+    g.setGradientFill(backlight);
+    g.fillRoundedRectangle(glassRect, 2.0f);
+
+    // Soft inner bezel shadow cast onto top and left edges of LCD glass
+    juce::ColourGradient topShadow(
+        juce::Colour(0x660B1706), glassRect.getCentreX(), glassRect.getY(),
+        juce::Colour(0x000B1706), glassRect.getCentreX(), glassRect.getY() + 6.0f,
         false);
-    g.setGradientFill(glow);
-    g.fillRoundedRectangle(screen, 4.0f);
+    g.setGradientFill(topShadow);
+    g.fillRect(glassRect.getX(), glassRect.getY(), glassRect.getWidth(), 6.0f);
 
-    g.setColour(juce::Colour(0xFF154E52));
-    g.drawRoundedRectangle(screen, 4.0f, 1.0f);
+    juce::ColourGradient leftShadow(
+        juce::Colour(0x440B1706), glassRect.getX(), glassRect.getCentreY(),
+        juce::Colour(0x000B1706), glassRect.getX() + 5.0f, glassRect.getCentreY(),
+        false);
+    g.setGradientFill(leftShadow);
+    g.fillRect(glassRect.getX(), glassRect.getY(), 5.0f, glassRect.getHeight());
 
-    const juce::Colour litCol(0xFF66FFE2);
-    const juce::Colour glowCol(0x3855FFD8);
-    const juce::Colour ghostCol(0x1825746A);
-    const juce::Colour dimLabelCol(0x3843A89A);
+    // Authentic dark liquid-crystal palette
+    const juce::Colour inkCol(0xFF132609);
+    const juce::Colour inkShadow(0x524A771C);
+    const juce::Colour ghostCol(0x28294B12);
+    const juce::Colour labelGhostCol(0x3D213F0E);
+    const juce::Colour glassBgCol(0xFF98CA42);
 
-    auto inner = screen.reduced(10.0f, 8.0f);
-    // Split LCD into: Left Dot-Matrix (62%), Middle 7-Segment + Mode Annunciators (24%), Right Controller Bars (14%)
-    auto matrixArea = inner.removeFromLeft(inner.getWidth() * 0.625f);
+    // Split glass authentically: Left 24.8% = 1-8-8 7-segment + MODE; Right 75.2% = 2x14 dot-matrix + ABCD bars + 16 MIDI channels
+    auto inner = glassRect.reduced(6.0f, 5.0f);
+    auto leftZone = inner.removeFromLeft(inner.getWidth() * 0.248f);
     inner.removeFromLeft(6.0f);
-    auto barArea = inner.removeFromRight(inner.getWidth() * 0.37f);
-    inner.removeFromRight(6.0f);
-    auto segArea = inner;
+    const float leftSplitX = inner.getX();
 
-    // Subtle glass dividers
-    g.setColour(juce::Colour(0x2266FFE2));
-    g.drawVerticalLine(static_cast<int>(matrixArea.getRight() + 3.0f), inner.getY(), inner.getBottom());
-    g.drawVerticalLine(static_cast<int>(barArea.getX() - 3.0f), inner.getY(), inner.getBottom());
+    auto rightZone = inner;
+    auto midiRow = rightZone.removeFromBottom(14.0f);
+    rightZone.removeFromBottom(4.0f);
 
-    // 1. 2x16 Dot-Matrix HD44780 Area
-    std::array<std::array<uint8_t, 16>, 2> drawLines{};
-    if (romLoaded) {
-        drawLines = lcd.rawCodes;
-    } else {
-        const char* s0 = " ALESIS QS6.1   ";
-        const char* s1 = " DROP ROM FILE  ";
-        for (int i = 0; i < 16; ++i) {
-            drawLines[0][static_cast<size_t>(i)] = static_cast<uint8_t>(s0[i]);
-            drawLines[1][static_cast<size_t>(i)] = static_cast<uint8_t>(s1[i]);
-        }
+    const float barZoneW = 28.0f;
+    auto barZone = rightZone.removeFromRight(barZoneW);
+    rightZone.removeFromRight(5.0f);
+    auto matrixZone = rightZone;
+
+    // Paint authentic white silkscreen legends on the black acrylic bezel aligned with exact glass columns
+    paintBezelSilkscreen(g, bezelBounds, glassRect, leftSplitX, barZone.getX());
+
+    // 3. LEFT ZONE: Authentic Alesis "1 8 8" 7-Segment Program/Mix Number + MIX / PROG / EDIT(ED)
+    auto modeRow = leftZone.removeFromBottom(14.0f);
+    leftZone.removeFromBottom(3.0f);
+
+    const float digitH = std::min(leftZone.getHeight() - 2.0f, 40.0f);
+    const float digitW = std::min((leftZone.getWidth() - 12.0f) / 2.38f, digitH * 0.56f);
+    const float oneW = digitW * 0.36f;
+    const float gapD = 3.2f;
+    const float totalDigitsW = oneW + gapD + digitW + gapD + digitW;
+    const float dx0 = leftZone.getCentreX() - totalDigitsW * 0.5f + 1.5f;
+    const float dy0 = leftZone.getCentreY() - digitH * 0.5f;
+
+    const bool hasDigits = romLoaded && glass.hasCustomCols;
+    const bool oneOn = hasDigits && glass.hundredsOne;
+    const uint8_t tMask = hasDigits ? glass.tensSegments : 0u;
+    const uint8_t oMask = hasDigits ? glass.onesSegments : 0u;
+
+    // Authentic skinny half-width '1' hundreds digit (Alesis QS6.1 programs are 00..127)
+    paintSevenSegDigit(g, { dx0 - digitW + oneW, dy0, digitW, digitH },
+                       oneOn ? 0b0000110u : 0u, inkCol, inkShadow,
+                       juce::Colour(0x00000000));
+    if (!oneOn) {
+        // Faint ghost vertical bars for the unlit '1' segment only
+        paintSevenSegDigit(g, { dx0 - digitW + oneW, dy0, digitW, digitH },
+                           0b0000110u, ghostCol, juce::Colour(0x00000000), juce::Colour(0x00000000));
+    }
+    paintSevenSegDigit(g, { dx0 + oneW + gapD, dy0, digitW, digitH }, tMask, inkCol, inkShadow, ghostCol);
+    paintSevenSegDigit(g, { dx0 + oneW + gapD + digitW + gapD, dy0, digitW, digitH }, oMask, inkCol, inkShadow, ghostCol);
+
+    // MIX / PROG / EDIT(ED) LCD annunciators directly beneath the 7-segment digits
+    const float mw = modeRow.getWidth() / 3.0f;
+    const char* modeLbls[3] = { "MIX", "PROG", (romLoaded && glass.isEdited) ? "EDITED" : "EDIT" };
+    const bool modeOn[3] = {
+        romLoaded && glass.isMix,
+        romLoaded && glass.isProg,
+        romLoaded && (glass.isEdit || glass.isEdited)
+    };
+    g.setFont(juce::FontOptions(7.5f, juce::Font::bold));
+    for (int i = 0; i < 3; ++i) {
+        juce::Rectangle<float> mr(modeRow.getX() + i * mw, modeRow.getY(), mw, modeRow.getHeight());
+        g.setColour(modeOn[i] ? inkCol : labelGhostCol);
+        g.drawText(modeLbls[i], mr, juce::Justification::centred, false);
     }
 
-    const int visibleCols = (romLoaded && glass.hasCustomCols) ? 14 : 16;
-    const float cellW = matrixArea.getWidth() / 16.0f;
-    const float cellH = matrixArea.getHeight() * 0.5f;
-    const float dotPitchX = (cellW - 3.0f) / 5.0f;
-    const float dotPitchY = (cellH - 5.0f) / 8.0f;
-    const float dotW = std::max(1.4f, dotPitchX * 0.78f);
-    const float dotH = std::max(1.4f, dotPitchY * 0.78f);
+    // 4. RIGHT TOP ZONE: 2x14 (or 2x16) HD44780 5x8 Dot-Matrix with authentic square pixel proportions
+    const auto drawLines = resolveDisplayLines(lcd, romLoaded);
+
+    const int visibleCols = (!romLoaded || glass.hasCustomCols) ? 14 : 16;
+    const float cellW = matrixZone.getWidth() / static_cast<float>(visibleCols);
+    const float dotPitchX = (cellW - 1.8f) / 5.0f;
+    const float maxPitchY = (matrixZone.getHeight() * 0.5f - 3.6f) / 8.0f;
+    const float dotPitchY = std::min(maxPitchY, dotPitchX * 1.15f);
+    const float rowH = dotPitchY * 8.0f + 4.0f;
+    const float totalMatH = rowH * 2.0f;
+    const float matY0 = matrixZone.getCentreY() - totalMatH * 0.5f;
+    const float dotW = std::max(1.2f, dotPitchX * 0.80f);
+    const float dotH = std::max(1.2f, dotPitchY * 0.80f);
 
     for (int row = 0; row < 2; ++row) {
-        const float cy = matrixArea.getY() + row * cellH + 2.0f;
-        for (int col = 0; col < 16; ++col) {
-            const float cx = matrixArea.getX() + col * cellW + 1.5f;
-            const uint8_t code = (col < visibleCols) ? drawLines[static_cast<size_t>(row)][static_cast<size_t>(col)] : 0x20u;
-            const bool isCgram = (code < 8);
-            const uint8_t* glyph = isCgram ? nullptr : lookupFont5x7(code);
+        const float cy = matY0 + row * rowH + 1.5f;
+        for (int col = 0; col < visibleCols; ++col) {
+            const float cx = matrixZone.getX() + col * cellW + 0.9f;
+            const uint8_t code = drawLines[static_cast<size_t>(row)][static_cast<size_t>(col)];
 
             for (int r = 0; r < 8; ++r) {
-                uint8_t bits = 0;
-                if (col < visibleCols && (!romLoaded || lcd.displayOn)) {
-                    if (isCgram) {
-                        bits = lcd.cgram[static_cast<size_t>(code * 8 + r)] & 0x1Fu;
-                    } else if (r < 7 && glyph) {
-                        bits = glyph[r] & 0x1Fu;
-                    }
-                    if (romLoaded && lcd.cursorOn && row == lcd.cursorRow && col == lcd.cursorCol && r == 7) {
-                        bits = 0x1Fu;
-                    }
-                }
-
+                const uint8_t bits = sampleGlyphRowBits(lcd, romLoaded, row, col, code, r);
                 for (int c = 0; c < 5; ++c) {
                     const bool on = (bits & (1u << (4 - c))) != 0;
-                    const float px = cx + c * dotPitchX;
-                    const float py = cy + r * dotPitchY;
-                    if (on) {
-                        g.setColour(glowCol);
-                        g.fillRect(px - 0.5f, py - 0.5f, dotW + 1.0f, dotH + 1.0f);
-                        g.setColour(litCol);
-                        g.fillRect(px, py, dotW, dotH);
-                    } else if (col < visibleCols) {
-                        g.setColour(ghostCol);
-                        g.fillRect(px, py, dotW, dotH);
-                    }
+                    paintLitOrGhostRect(g, cx + c * dotPitchX, cy + r * dotPitchY, dotW, dotH,
+                                        on, inkCol, inkShadow, ghostCol);
                 }
             }
         }
     }
 
-    // 2. Mode Annunciators (PROG / MIX / EDIT / MIDI) + 3-Digit 7-Segment Program Readout
-    auto annRow = segArea.removeFromTop(14.0f);
-    const char* annLabels[4] = { "PROG", "MIX", "EDIT", "MIDI" };
-    const bool annOn[4] = {
-        romLoaded && glass.isProg,
-        romLoaded && glass.isMix,
-        romLoaded && glass.isEdit,
-        romLoaded && glass.isMidi
-    };
-    const float annW = annRow.getWidth() * 0.25f;
-    g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
-    for (int i = 0; i < 4; ++i) {
-        auto r = juce::Rectangle<float>(annRow.getX() + i * annW, annRow.getY(), annW, annRow.getHeight());
-        g.setColour(annOn[i] ? litCol : dimLabelCol);
-        g.drawText(annLabels[i], r, juce::Justification::centred, false);
-    }
-
-    segArea.removeFromTop(4.0f);
-    const float digitH = std::min(segArea.getHeight() - 2.0f, 44.0f);
-    const float digitW = std::min((segArea.getWidth() - 10.0f) / 3.0f, digitH * 0.58f);
-    const float totalDigitsW = digitW * 3.0f + 8.0f;
-    const float startX = segArea.getCentreX() - totalDigitsW * 0.5f;
-    const float startY = segArea.getCentreY() - digitH * 0.5f;
-
-    const uint8_t hMask = (romLoaded && glass.hasCustomCols && glass.hundredsOne)
-        ? 0b0000110u
-        : ((romLoaded && glass.hasCustomCols && !glass.sevenSegText.empty()) ? 0b0111111u : 0u);
-    const uint8_t tMask = (romLoaded && glass.hasCustomCols) ? glass.tensSegments : 0u;
-    const uint8_t oMask = (romLoaded && glass.hasCustomCols) ? glass.onesSegments : 0u;
-
-    paintSevenSegDigit(g, { startX, startY, digitW, digitH }, hMask, litCol, ghostCol);
-    paintSevenSegDigit(g, { startX + digitW + 4.0f, startY, digitW, digitH }, tMask, litCol, ghostCol);
-    paintSevenSegDigit(g, { startX + (digitW + 4.0f) * 2.0f, startY, digitW, digitH }, oMask, litCol, ghostCol);
-
-    // 3. Real-Time Controller A-D 8-Segment Bar Graphs (decoded directly from CGRAM 3 & 4)
-    auto barHeader = barArea.removeFromTop(12.0f);
-    g.setFont(juce::FontOptions(8.5f, juce::Font::bold));
-    g.setColour(dimLabelCol.brighter(0.25f));
-    g.drawText("CTRL A-D", barHeader, juce::Justification::centred, false);
-
-    auto barFooter = barArea.removeFromBottom(12.0f);
-    const char* ctrlNames[4] = { "A", "B", "C", "D" };
-    const float colW = barArea.getWidth() * 0.25f;
-    const float segH = (barArea.getHeight() - 14.0f) / 8.0f;
+    // 5. FAR-RIGHT TOP ZONE: 4 Vertical 8-Segment Controller A-D Bar Graphs (under bezel "A B C D")
+    const float bColW = barZone.getWidth() * 0.25f;
+    const float segGap = 1.2f;
+    const float segH = (barZone.getHeight() - segGap * 7.0f - 2.0f) / 8.0f;
 
     for (int i = 0; i < 4; ++i) {
-        const float bx = barArea.getX() + i * colW + 2.0f;
-        const float bw = colW - 4.0f;
-        const int level = romLoaded ? glass.controllerBars[static_cast<size_t>(i)] : 0;
+        const float bx = barZone.getX() + i * bColW + 1.0f;
+        const float bw = std::max(3.0f, bColW - 2.0f);
+        const int level = romLoaded ? std::clamp(glass.controllerBars[static_cast<size_t>(i)], 0, 8) : 0;
 
         for (int s = 0; s < 8; ++s) {
-            const float sy = barArea.getBottom() - (s + 1) * (segH + 1.5f);
-            const bool on = (s < level);
-            g.setColour(on ? litCol : ghostCol);
-            g.fillRoundedRectangle(bx, sy, bw, std::max(2.0f, segH), 1.0f);
+            const float sy = barZone.getBottom() - 1.0f - (s + 1) * segH - s * segGap;
+            paintLitOrGhostRect(g, bx, sy, bw, std::max(1.5f, segH), s < level, inkCol, inkShadow, ghostCol);
         }
+    }
 
-        g.setColour(level > 0 ? litCol : dimLabelCol);
-        g.drawText(ctrlNames[i], juce::Rectangle<float>(barFooter.getX() + i * colW, barFooter.getY(), colW, barFooter.getHeight()),
-                   juce::Justification::centred, false);
+    // 6. BOTTOM-RIGHT ZONE: 16 Circled MIDI Channel Indicators (1..16)
+    const uint32_t effectiveChMask = (!romLoaded)
+        ? 0u
+        : ((glass.channelMask != 0u) ? glass.channelMask : (glass.isProg ? 1u : 0u));
+    const float chStep = midiRow.getWidth() / 16.0f;
+    const float dia = std::min(chStep - 1.2f, midiRow.getHeight() - 1.5f);
+    g.setFont(juce::FontOptions(6.8f, juce::Font::bold));
+
+    for (int ch = 0; ch < 16; ++ch) {
+        const float cx = midiRow.getX() + ch * chStep + (chStep - dia) * 0.5f;
+        const float cy = midiRow.getCentreY() - dia * 0.5f;
+        const bool active = (effectiveChMask & (1u << ch)) != 0u;
+        paintMidiChannelCircle(g, { cx, cy, dia, dia }, ch + 1, active, inkCol, ghostCol, glassBgCol);
+    }
+
+    // 7. Subtle diagonal glossy acrylic cover reflection across bezel & LCD glass
+    {
+        juce::Graphics::ScopedSaveState ss(g);
+        juce::Path clip;
+        clip.addRoundedRectangle(bezelBounds.reduced(1.5f), 4.0f);
+        g.reduceClipRegion(clip);
+
+        juce::Path sheen;
+        sheen.startNewSubPath(bezelBounds.getX() + bezelBounds.getWidth() * 0.42f, bezelBounds.getY());
+        sheen.lineTo(bezelBounds.getRight(), bezelBounds.getY());
+        sheen.lineTo(bezelBounds.getRight(), bezelBounds.getY() + bezelBounds.getHeight() * 0.34f);
+        sheen.lineTo(bezelBounds.getX() + bezelBounds.getWidth() * 0.62f, bezelBounds.getBottom());
+        sheen.lineTo(bezelBounds.getX() + bezelBounds.getWidth() * 0.28f, bezelBounds.getBottom());
+        sheen.closeSubPath();
+
+        juce::ColourGradient sheenGrad(
+            juce::Colour(0x16FFFFFF), bezelBounds.getX() + bezelBounds.getWidth() * 0.55f, bezelBounds.getY(),
+            juce::Colour(0x00FFFFFF), bezelBounds.getX() + bezelBounds.getWidth() * 0.45f, bezelBounds.getBottom(),
+            false);
+        g.setGradientFill(sheenGrad);
+        g.fillPath(sheen);
     }
 }
 

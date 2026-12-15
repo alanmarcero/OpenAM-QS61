@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "Qs61Artwork.h"
 #include "Qs61LcdView.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
@@ -11,16 +12,17 @@
 namespace qs61ui {
 
 /**
- * Interactive Alesis QS6.1 Hardware Front Panel, 61-Key Velocity Keyboard,
- * File Drag-and-Drop ROM Loader, and Collapsible Silicon Hardware Inspector.
+ * Hardware-Authentic Alesis QS6.1 Front Panel, 61-Key Velocity Keyboard,
+ * Integrated VSTi Studio Utility Bar, Drag-and-Drop ROM Loader, and
+ * Collapsible Silicon Hardware Inspector.
  */
 class Qs61Panel : public juce::Component,
                   public juce::FileDragAndDropTarget,
                   private juce::Timer {
 public:
-    static constexpr int kLogicalW = 1280;
-    static constexpr int kCompactH = 560;
-    static constexpr int kExpandedH = 800;
+    static constexpr int kLogicalW = 1440;
+    static constexpr int kCompactH = 600;
+    static constexpr int kExpandedH = 850;
 
     explicit Qs61Panel(AlesisQs61Processor& proc);
     ~Qs61Panel() override;
@@ -30,6 +32,7 @@ public:
     void setInspectorVisible(bool visible);
     bool isInspectorVisible() const { return inspectorVisible_; }
     void refreshSnapshot();
+    void setPreviewSnapshot(const AlesisQs61Processor::UiSnapshot& snap);
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -53,10 +56,9 @@ public:
 private:
     struct HwButtonGeo {
         qs61::ButtonId id;
-        juce::String label;
-        juce::String subLabel;
+        juce::String capLabel;
         juce::Rectangle<float> rect;
-        juce::Colour accent;
+        float fontSize = 9.0f;
         bool hasLed = false;
     };
 
@@ -68,8 +70,8 @@ private:
 
     struct FaderGeo {
         int id; // 0=VOL, 1..4=CTRL A..D
-        juce::String label;
         juce::Rectangle<float> hitRect;
+        juce::Rectangle<float> channelRect;
         juce::Rectangle<float> trackRect;
     };
 
@@ -84,15 +86,13 @@ private:
     juce::Point<float> toLogical(juce::Point<float> pt) const;
 
     // Painting
-    void paintTopBar(juce::Graphics& g);
-    void paintLeftDeck(juce::Graphics& g);
-    void paintRightDeck(juce::Graphics& g);
+    void paintTopUtilityBar(juce::Graphics& g);
+    void paintFrontPanelSilkscreen(juce::Graphics& g);
+    void paintPerformanceSection(juce::Graphics& g);
+    void paintHardwareButtons(juce::Graphics& g);
     void paintKeyboard(juce::Graphics& g);
     void paintInspector(juce::Graphics& g);
-    void paintHwButton(juce::Graphics& g, const HwButtonGeo& b, bool pressed, bool hovered, bool ledOn, juce::Colour ledCol);
-    void paintFader(juce::Graphics& g, const FaderGeo& f, float value0to1, float displayMax);
-    void paintWheel(juce::Graphics& g, juce::Rectangle<float> r, float norm0to1, const juce::String& label, bool centerMark);
-    void paintLed(juce::Graphics& g, juce::Point<float> c, float radius, bool on, juce::Colour onCol);
+    void paintDragOverlay(juce::Graphics& g);
 
     // Hit testing
     int hitTestHwButton(juce::Point<float> p) const;
@@ -109,15 +109,21 @@ private:
     AlesisQs61Processor::UiSnapshot snap_;
     bool inspectorVisible_ = false;
     bool isDragHover_ = false;
+    bool previewOverride_ = false;
 
-    juce::Rectangle<float> topBarRect_;
-    juce::Rectangle<float> lcdRect_;
+    juce::Image chassisBackdrop_;
+
+    juce::Rectangle<float> statusPillRect_;
+    juce::Rectangle<float> meterModuleRect_;
+    juce::Rectangle<float> sustainRect_;
+    juce::Rectangle<float> alesisLogoRect_;
+    juce::Rectangle<float> qs61BadgeRect_;
+    juce::Rectangle<float> wheelHousingRect_;
     juce::Rectangle<float> pitchWheelRect_;
     juce::Rectangle<float> modWheelRect_;
-    juce::Rectangle<float> sustainRect_;
-    juce::Rectangle<float> meterRect_;
+    juce::Rectangle<float> sliderBayRect_;
+    juce::Rectangle<float> lcdBezelRect_;
     juce::Rectangle<float> keyboardRect_;
-    juce::Rectangle<float> voiceBadgeRect_;
 
     std::vector<HwButtonGeo> hwButtons_;
     std::vector<UtilButtonGeo> utilButtons_;
@@ -125,7 +131,6 @@ private:
     std::vector<KeyGeo> whiteKeys_;
     std::vector<KeyGeo> blackKeys_;
 
-    // Interactive drag state
     enum class DragMode { None, HwButton, Fader, PitchWheel, ModWheel, Key };
     DragMode dragMode_ = DragMode::None;
     int activeHwBtnIdx_ = -1;
@@ -133,6 +138,7 @@ private:
     int activeMouseMidi_ = -1;
     int hoverHwBtnIdx_ = -1;
     int hoverUtilBtnIdx_ = -1;
+    bool hoverSustain_ = false;
     std::array<bool, 128> qwertyKeysDown_{};
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
