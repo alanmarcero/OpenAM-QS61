@@ -1,4 +1,4 @@
-# Builds Alesis QS6.1 Hardware-Level Emulator for Windows (VST3, Standalone EXE),
+# Builds OpenAM-QS61 (Alesis QS6.1 Hardware-Level Emulator) for Windows (VST3, Standalone EXE),
 # macOS (VST3, AU, Standalone; Universal arm64+x86_64), and Linux (VST3, LV2, Standalone).
 name: build
 
@@ -73,9 +73,9 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/Standalone/Alesis QS6.1.exe" dist/
-          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/VST3/Alesis QS6.1.vst3" dist/
-          Compress-Archive -Path dist/* -DestinationPath "Alesis-QS6.1-${{ matrix.name }}.zip"
+          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/Standalone/OpenAM-QS61.exe" dist/
+          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/VST3/OpenAM-QS61.vst3" dist/
+          Compress-Archive -Path dist/* -DestinationPath "OpenAM-QS61-${{ matrix.name }}.zip"
 
       - name: Package macOS / Linux artifacts
         if: runner.os != 'Windows'
@@ -88,11 +88,11 @@ jobs:
           if [ -d build/AlesisQS61_artefacts/AU ]; then cp -R build/AlesisQS61_artefacts/AU/* dist/; fi
           if [ -d build/AlesisQS61_artefacts/Release/LV2 ]; then cp -R build/AlesisQS61_artefacts/Release/LV2/* dist/; fi
           if [ -d build/AlesisQS61_artefacts/LV2 ]; then cp -R build/AlesisQS61_artefacts/LV2/* dist/; fi
-          tar -czf "Alesis-QS6.1-${{ matrix.name }}.tar.gz" -C dist .
+          tar -czf "OpenAM-QS61-${{ matrix.name }}.tar.gz" -C dist .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Alesis-QS6.1-${{ matrix.name }}
+          name: OpenAM-QS61-${{ matrix.name }}
           path: |
-            Alesis-QS6.1-*.zip
-            Alesis-QS6.1-*.tar.gz
+            OpenAM-QS61-*.zip
+            OpenAM-QS61-*.tar.gz
