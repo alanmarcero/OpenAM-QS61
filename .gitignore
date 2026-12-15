@@ -1,0 +1,18 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
+# Never commit proprietary ROM or sample dumps
+*.bin
+*.rom
+*.ROM
+*.BIN
+*.img
+*.IMG
+*.zip
+*.syx
+*.wav
+roms/
+samples/
