@@ -1,102 +1,103 @@
-# Alesis QS6.1 Hardware-Level Emulator (Standalone EXE & VST3)
+# OpenAM-QS61
 
-A native C++17 / JUCE 8 hardware-level emulator of the **Alesis QS6.1** 64-voice synthesizer, available as a **Windows Standalone `.exe`** and **VST3 instrument plugin (`.vst3`)** (plus AU/LV2 on macOS/Linux). It executes the original **Hitachi H8/510 (`HD6415108`)** system firmware ROM in real time alongside emulated **SG ASIC**, **FX ASIC**, **Keyscan ASIC**, and custom **HD44780 segmented LCD** hardware, with full DAW automation, battery-backed SRAM state recall, and a collapsible Silicon Hardware Inspector.
+Hardware-level emulator of the Alesis QS6.1 64-voice expandable synthesizer, packaged as a VST3, AU, LV2, and Standalone instrument plugin with JUCE 8. It runs the original Hitachi H8/510 (`HD6415108`) system firmware EPROM in real time alongside emulated SG ASIC, FX ASIC, Keyscan ASIC, and custom HD44780 segmented LCD hardware, with APVTS automation, 128 KB battery-backed SRAM persistence, and a collapsible Silicon Hardware Inspector.
 
-![Alesis QS6.1 Hardware Front Panel](docs/screenshots/front-panel-hero.png)
+Unofficial preservation project: not made, endorsed, or supported by Alesis / inMusic Brands, Inc.
 
-> **No copyrighted ROMs or sample dumps are included in this repository.** Supply your own 512 KB Alesis QS6.1 firmware EPROM dump (e.g. `Alesis_QS6.1_v1.01_1C56.bin` or `.zip`) via **LOAD ROM**, drag-and-drop onto the window, or by placing it in `roms/`, `Documents/AlesisQS61/roms/`, or `Downloads/`.
+![OpenAM-QS61 hardware front panel](docs/screenshots/preview.png)
+
+[Install plugins with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins at alanmarcero.com/plugins](https://alanmarcero.com/plugins)
+
+## Bring your own ROM
+
+No proprietary Alesis firmware or sample ROM dumps are included in this repository. Supply your own legally dumped 512 KB Alesis QS6.1 firmware EPROM (and optionally a 16 MB hardware Sound ROM dump):
+
+| File | Description | Size |
+|---|---|---|
+| `Alesis_QS6.1_v1.01_1C56.bin` (or `.zip`; word-swapped physical EPROM dumps detected automatically) | Alesis QS6.1 system firmware EPROM | 524,288 bytes (512 KB) |
+| 16 MB Sound ROM `.bin`/`.rom`/`.zip` (optional) | Original mask-ROM PCM sample bank (replaces the built-in Multi-Zone Virtual Sound ROM when loaded) | 16 MB |
+
+On startup, OpenAM-QS61 automatically searches:
+
+1. Last loaded ROM path saved in settings
+2. `<plugin_or_executable>/roms/` and `<cwd>/roms/`
+3. `<Documents>/OpenAM-QS61/roms/` (and legacy `<Documents>/AlesisQS61/roms/`)
+4. `<Downloads>/`
+
+You can also click **LOAD ROM** (or **+ 16MB SROM** for an optional 16 MB Sound ROM) or drag and drop a `.bin`, `.rom`, or `.zip` directly onto the window.
 
 ## Screenshots
 
-### Live Emulator + Silicon Hardware Inspector
-Running the real QS6.1 `v1.01` firmware on `TrueStereo` (`PRESET1 000`) while playing a 6-note chord across 12 live SG ASIC voices with real-time H8/510 registers, disassembly, 64-voice activity bars, FX bus meters, and a 48 kHz dual-trace oscilloscope:
+Live emulator with the collapsible Silicon Hardware Inspector showing H8/510 registers, disassembly, 64-voice SG ASIC activity bars, FX bus meters, and dual-trace 48 kHz oscilloscope (`TrueStereo`, `PRESET1 000`):
 
-![Alesis QS6.1 Emulator with Hardware Inspector](docs/screenshots/emulator-overview.png)
+![OpenAM-QS61 with Silicon Hardware Inspector](docs/screenshots/emulator-overview.png)
 
-### Real-Time Controllers A–D & Custom LCD Bar Graphs
-`Straight 8` (`PRESET1 121`) showing the 4-way muxed ADC sliders driving the firmware's own HD44780 CGRAM 8-segment bar graphs (`A B C D`) and 3-digit 7-segment Program readout (`121`):
+Real-time Controllers A-D driving the firmware's HD44780 CGRAM 8-segment bar graphs and 3-digit 7-segment Program readout (`Straight 8`, `PRESET1 121`):
 
-![Real-Time Controllers A-D](docs/screenshots/controllers-live.png)
+![OpenAM-QS61 real-time Controllers A-D](docs/screenshots/controllers-live.png)
 
-### Deep Program Edit Mode
-Live front-panel navigation into `EDIT SELECT` -> `SND1:VOICE`, displaying waveform names read through the SG ASIC Sound ROM interface (`0x08` / `0x98`) with the hardware `EDIT` LED lit:
+Program Edit mode (`EDIT SELECT` -> `SND1:VOICE`) displaying waveform names read through the SG ASIC Sound ROM interface (`0x08` / `0x98`) with the hardware `EDIT` LED lit:
 
-![Program Edit Mode](docs/screenshots/edit-mode.png)
+![OpenAM-QS61 Program Edit mode](docs/screenshots/edit-mode.png)
 
-## Emulated Hardware Architecture
+## Emulated hardware architecture
 
-| Subsystem | Address / Interface | Implementation |
+| Subsystem | Address / interface | Implementation details |
 |---|---|---|
-| **Hitachi H8/510 (`HD6415108`)** | 10 MHz $\phi$ (20 MHz XTAL), 24-bit Maximum Mode | Clean-room C++17 ISA interpreter (`CP/DP/EP/TP/BR` paging, `MULXU`/`DIVXU`, `DADD`/`DSUB`, `PJSR`/`PRTS`, Alesis `EP:DP` stack pair quirk, full disassembler). |
-| **H8/510 On-Chip Peripherals** | `0x00FE80 – 0x00FF1F` | INTC (`IPRA..D`, `IRQ0–3`, NMI), `FRT1`/`FRT2` 16-bit timers (2 ms / 1 ms synth ticks), 8-bit TMR, `SCI0` (MIDI In/Out UART), `SCI1` (Host Serial), 8-ch 10-bit ADC, Ports 1–8. |
-| **Firmware EPROM & SRAM** | `0x000000–0x0FFFFF`, `0x100000–0x11FFFF` | 512 KB EPROM (auto-detects 16-bit word-swapped physical EPROM dumps and extracts `.zip` natively) + `0x080000` mirror + 128 KB battery-backed SRAM (`0x9A37`, saved inside DAW project state). |
-| **Custom HD44780 LCD Glass** | `0x00FF80 – 0x00FF81` | Vector 5×8 pixel dot-matrix renderer + custom Alesis CGRAM decoder for 3-digit 7-segment numbers (`000–127`), `PROG`/`MIX`/`EDIT`/`MIDI` annunciators, and Controller A–D bar graphs. |
-| **Front Panel Matrix & ADC** | Ports 3, 4, 6 + `ADDRA/B/D` | Hardware-verified 6×6 matrix (all 36 tactile buttons), Sustain pedal (`P4.7`), and 4-way muxed ADC (`Controllers A–D`, `Pitch Wheel`, `Mod Wheel`, `Aftertouch`, `Pedal 1`). |
-| **Alesis Keyscan ASIC** | `0x00FF90` + `IRQ0` (vec 32) | 61-key (`C2–C7`, MIDI `36–96`) velocity-sensitive keyboard scanner with travel-time encoding fed into the ROM's velocity curve tables. |
-| **Alesis SG ASIC (64 Voices)** | `0x00FFA0 – 0x00FFA8` | 64-voice 48 kHz PCM engine with `2.14` fixed-point phase accumulators (`0x4000` unity), Keith Barr 1-pole digital LPF (`a1 = reg22 / 65536`), `0x42` 7-position stereo pan & ramp control, `0x43` FX send level, and Sound ROM `0x08`/`0x98` readback. |
-| **16 MB Sound ROM** | External `.bin`/`.rom`/`.zip` or Multi-Zone Virtual SROM | Loads an optional 16 MB hardware Sound ROM dump, or builds a 1-based multi-zone (up to 8 keyzones/wave) Alesis Sound ROM from EPROM `0x010744`/`0x010784` plus parses all EPROM-embedded multisample overrides (`0x010002..0x010743`, including 20-zone `GrndPianoR`) with 2+ second physically-modeled piano, Karplus-Strong plucked strings, FM/Rhodes/Wurlitzer EPs, drawbar B3 organs, brass/strings/woodwinds, analog synths, and drums. |
-| **Alesis FX ASIC** | `0x00FFB0 – 0x00FFBF` | 128-step microcode/register interface + frame-sync handshake (`0xFFB7`/`0xFFBB`) driving a 4-bus stereo DSP (Modulated Chorus, Stereo Delay, Plate/Hall Reverb, Overdrive). |
-| **DAW & Standalone Integration** | VST3 / Standalone EXE (JUCE 8) | Native 48 kHz lockstep + cubic Hermite resampler for any DAW sample rate (`44.1–192 kHz`), sample-accurate MIDI In/Out, APVTS automation (`VOL`, `CTRL A–D`, `PITCH`, `MOD`, `SUSTAIN`, `FX MIX`), and full 128 KB SRAM project recall. |
+| Hitachi `H8/510` (`HD6415108`) | 10 MHz clock (20 MHz XTAL), 24-bit Maximum Mode (`emu/H8510.h/.cpp`) | Clean-room C++17 ISA interpreter (`CP/DP/EP/TP/BR` paging, `MULXU`/`DIVXU`, `DADD`/`DSUB`, `PJSR`/`PRTS`, Alesis `EP:DP` stack quirk, disassembler). |
+| H8/510 on-chip peripherals | `0x00FE80 - 0x00FF1F` (`emu/H8510Periph.h/.cpp`) | INTC (`IPRA..D`, `IRQ0-3`, NMI), `FRT1`/`FRT2` 16-bit timers (2 ms / 1 ms synth ticks), 8-bit TMR, `SCI0` (MIDI In/Out UART), `SCI1` (Host Serial), 8-ch 10-bit ADC, and Ports 1-8. |
+| Firmware EPROM and SRAM | `0x000000-0x0FFFFF`, `0x100000-0x11FFFF` | 512 KB EPROM (auto-detects 16-bit word-swapped dumps and reads `.zip` natively) + `0x080000` mirror + 128 KB battery-backed SRAM (`0x9A37`, saved inside DAW project state). |
+| Custom HD44780 LCD glass | `0x00FF80 - 0x00FF81` | Vector 5x8 pixel dot-matrix renderer with Alesis CGRAM decoder for 3-digit 7-segment numbers (`000-127`), `PROG`/`MIX`/`EDIT`/`MIDI` annunciators, and Controller A-D bar graphs. |
+| Front panel matrix and ADC | Ports 3, 4, 6 + `ADDRA/B/D` | 6x6 switch matrix (all 36 tactile buttons), Sustain pedal (`P4.7`), and 4-way muxed ADC (`Controllers A-D`, `Pitch Wheel`, `Mod Wheel`, `Aftertouch`, `Pedal 1`). |
+| Alesis Keyscan ASIC | `0x00FF90` + `IRQ0` (vec 32) | 61-key (`C2-C7`, MIDI `36-96`) velocity-sensitive keyboard scanner with travel-time encoding fed into ROM velocity curve tables. |
+| Alesis SG ASIC (64 voices) | `0x00FFA0 - 0x00FFA8` (`emu/SgAsic.h/.cpp`) | 64-voice 48 kHz PCM engine with `2.14` fixed-point phase accumulators (`0x4000` unity), Keith Barr 1-pole digital LPF (`a1 = reg22 / 65536`), `0x42` 7-position stereo pan and ramp control, `0x43` FX send level, and Sound ROM `0x08`/`0x98` readback. |
+| 16 MB Sound ROM / Virtual SROM | External `.bin`/`.rom`/`.zip` or `emu/VirtualSoundRom.h/.cpp` | Loads an optional 16 MB hardware Sound ROM dump, or builds a 1-based multi-zone Virtual Sound ROM from EPROM `0x010744`/`0x010784` plus EPROM-embedded multisample overrides (`0x010002..0x010743`, including 20-zone `GrndPianoR`). |
+| Alesis FX ASIC | `0x00FFB0 - 0x00FFBF` (`emu/FxAsic.h/.cpp`) | 128-step microcode/register interface and frame-sync handshake (`0xFFB7`/`0xFFBB`) driving a 4-bus stereo DSP (Modulated Chorus, Stereo Delay, Plate/Hall Reverb, Overdrive). |
+| DAW and standalone integration | JUCE 8 VST3 / AU / LV2 / Standalone | Native 48 kHz lockstep + cubic Hermite resampler for any host sample rate (44.1-192 kHz), sample-accurate MIDI In/Out, APVTS automation (`VOL`, `CTRL A-D`, `PITCH`, `MOD`, `SUSTAIN`, `FX MIX`), and 128 KB SRAM recall. |
 
 See [docs/HARDWARE.md](docs/HARDWARE.md) for the full memory map, register tables, and reverse-engineering reference.
 
-## Build from Source
-
-### Prerequisites
-- CMake 3.22+ and a C++17 compiler (Visual Studio / MSVC, LLVM `clang-cl` + Ninja, Xcode, or GCC/Clang)
-- JUCE 8.0.9 is fetched automatically via CMake `FetchContent` (or point `-DQS61_JUCE_DIR=/path/to/JUCE` at a local checkout)
-
-### Windows (PowerShell / `clang-cl` + Ninja)
-```powershell
-git clone https://github.com/alanmarcero/alesis-qs61-emulator.git
-cd alesis-qs61-emulator
-.\build.ps1
-```
-
-Or with standard CMake / Visual Studio:
-```powershell
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
-```
-
-### Build Outputs
-- **Standalone EXE:** `build/AlesisQS61_artefacts/Release/Standalone/Alesis QS6.1.exe`
-- **VST3 Plugin:** `build/AlesisQS61_artefacts/Release/VST3/Alesis QS6.1.vst3`
-
-Copy `Alesis QS6.1.vst3` into `C:\Program Files\Common Files\VST3\` to use it in Ableton Live, FL Studio, Reaper, Cubase, Bitwig, or Studio One.
-
-### Loading Your ROM
-1. Launch `Alesis QS6.1.exe` or load **Alesis QS6.1** in your DAW.
-2. If `Alesis_QS6.1_v1.01_1C56.bin` or `.zip` is in `Downloads/`, `Documents/AlesisQS61/roms/`, or a `roms/` folder beside the binary, it boots automatically.
-3. Otherwise click **LOAD ROM** or drag-and-drop your `.bin` / `.zip` onto the window — the path is remembered for future sessions.
-4. Optional: Click **+ 16MB SROM** (or drag-and-drop a 16 MB Sound ROM dump) to replace the built-in Virtual Sound ROM with original mask-ROM samples.
-
-## Tests & Verification
-
-```powershell
-# Pure C++17 H8/510 CPU & peripheral unit tests (5 tests, no ROM required)
-.\build\test_h8510.exe
-
-# Real-ROM hardware boot, 6x6 matrix, ADC bar graph, 4-octave pitch, stereo pan, and multi-preset audio tests (7 tests)
-.\build\test_qs61_hw.exe
-
-# Real VST3 host scan, 44.1 kHz resampling, state recall, and native editor validation
-.\build\AlesisQS61Shot_artefacts\Release\AlesisQS61Shot.exe --validate-vst3 "build\AlesisQS61_artefacts\Release\VST3\Alesis QS6.1.vst3"
-```
-
-## Hardware Fidelity Transparency
+## Hardware fidelity transparency
 
 | Component | Status | Notes |
 |---|---|---|
-| H8/510 CPU, INTC, FRT1/2, TMR, SCI0/1, ADC | **Hardware-verified** | Boots `Alesis_QS6.1_v1.01_1C56.bin` at ~15× real-time with 0 illegal opcodes and 0 unmapped I/O accesses. |
-| 6×6 Button Matrix, 4-Way Muxed ADC, Keyscan ASIC | **Hardware-verified** | Every button coordinate, slider mux channel, and keyscan velocity word verified against live firmware execution. |
-| HD44780 LCD + CGRAM 7-Segment & Bar Graphs | **Hardware-verified** | Decoded directly from firmware CGRAM tables (`0x007ED8`, `0x007F00`). |
-| SG ASIC Register Protocol, Pitch (`2.14`), 1-Pole LPF | **Hardware-verified** | Verified against ROM pitch/filter tables (`0x010EDC`, `0x010FE0`) and live voice dumps across all preset banks. |
-| Sample Audio (without external 16 MB Sound ROM) | **Multi-Zone Virtual SROM** | 1-based multi-zone directory from EPROM `0x010744`/`0x010784` + EPROM embedded header parser (`0x010002..0x010743`) with 2+ sec physically-modeled acoustic/electric pianos, Karplus-Strong guitars/basses, drawbar organs, FM, brass, strings, and drums; load a real 16 MB Sound ROM for original mask-ROM samples. |
-| FX ASIC DSP Audio | **Behavioral Model** | Register & microcode frame-sync handshake is hardware-exact; audio processing uses a 4-bus stereo chorus/delay/reverb/overdrive model rather than executing raw FXCHIP microcode opcodes. |
+| H8/510 CPU, INTC, FRT1/2, TMR, SCI0/1, ADC | Hardware-verified | Boots `Alesis_QS6.1_v1.01_1C56.bin` at ~15x real-time with 0 illegal opcodes and 0 unmapped I/O accesses. |
+| 6x6 button matrix, 4-way muxed ADC, Keyscan ASIC | Hardware-verified | Every button coordinate, slider mux channel, and keyscan velocity word verified against live firmware execution. |
+| HD44780 LCD + CGRAM 7-segment & bar graphs | Hardware-verified | Decoded directly from firmware CGRAM tables (`0x007ED8`, `0x007F00`). |
+| SG ASIC register protocol, pitch (`2.14`), 1-pole LPF | Hardware-verified | Verified against ROM pitch/filter tables (`0x010EDC`, `0x010FE0`) and live voice dumps across preset banks. |
+| Sample audio without external 16 MB Sound ROM | Multi-Zone Virtual SROM | Synthesized multi-zone directory derived from EPROM tables; load a 16 MB Sound ROM dump for original mask-ROM samples. |
+| FX ASIC DSP audio | Behavioral model | Register and frame-sync handshake match hardware; DSP audio runs a 4-bus stereo chorus/delay/reverb/overdrive model instead of executing raw FXCHIP microcode. |
 
-## License & Disclaimer
+## Building from source
 
-Licensed under the [MIT License](LICENSE).
+Requires CMake 3.22+ and a C11/C++17 compiler. Formats default to VST3 and Standalone, plus AU on macOS and LV2 on Linux (override via `-DQS61_FORMATS=...`). JUCE 8.0.9 is fetched from GitHub unless `-DQS61_JUCE_DIR=/path/to/JUCE` is set.
 
-*This project is an independent open-source hardware emulation effort and is not affiliated with, sponsored by, or endorsed by Alesis / inMusic Brands, Inc. "Alesis", "QS6.1", and "QuadraVerb" are trademarks of their respective owners.*
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+
+On Windows with LLVM `clang-cl`, Ninja, and `xwin`:
+
+```powershell
+.\build.ps1
+```
+
+Outputs are written under `build/AlesisQS61_artefacts/Release/` (`VST3/OpenAM-QS61.vst3`, `AU/OpenAM-QS61.component` on macOS, `LV2/OpenAM-QS61.lv2` on Linux, and `Standalone/OpenAM-QS61`).
+
+### Running tests
+
+```bash
+# Pure C++17 H8/510 CPU and peripheral unit tests (5 tests, no ROM required)
+./build/test_h8510
+
+# Real-ROM boot, 6x6 matrix, ADC bar graph, 4-octave pitch, stereo pan, and preset audio tests (7 tests)
+./build/test_qs61_hw
+
+# VST3 host scan, 44.1 kHz resampling, state recall, and native editor validation
+./build/AlesisQS61Shot_artefacts/Release/AlesisQS61Shot --validate-vst3 ./build/AlesisQS61_artefacts/Release/VST3/OpenAM-QS61.vst3
+```
+
+## License
+
+Licensed under the [MIT License](LICENSE). Alesis, QS6.1, and QuadraVerb are trademarks of inMusic Brands, Inc. and are used solely for factual reference.
