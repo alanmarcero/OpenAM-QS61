@@ -1,0 +1,133 @@
+# Alesis QS6.1 — Hardware-Level 64-Voice Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
+cmake_minimum_required(VERSION 3.22)
+
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+    if(NOT CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
+    endif()
+endif()
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" QS61_VERSION LIMIT_COUNT 1)
+string(STRIP "${QS61_VERSION}" QS61_VERSION)
+
+project(AlesisQS61 VERSION ${QS61_VERSION} LANGUAGES C CXX)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Pure C++17 hardware emulator core (zero JUCE dependency)
+add_library(qs61_core STATIC
+    emu/H8510.cpp
+    emu/H8510Periph.cpp
+    emu/H8510Disasm.cpp
+    emu/VirtualSoundRom.cpp
+    emu/SgAsic.cpp
+    emu/FxAsic.cpp
+    emu/Qs61Board.cpp)
+target_include_directories(qs61_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(qs61_core PRIVATE /O2 /W3)
+else()
+    target_compile_options(qs61_core PRIVATE -O3 -Wall -Wextra)
+endif()
+
+# Headless CPU and real-ROM hardware unit tests
+option(QS61_BUILD_TESTS "Build H8/510 CPU and QS6.1 hardware tests" ON)
+if(QS61_BUILD_TESTS)
+    add_executable(test_h8510 tests/test_h8510.cpp)
+    target_link_libraries(test_h8510 PRIVATE qs61_core)
+
+    add_executable(test_qs61_hw tests/test_qs61_hw.cpp)
+    target_link_libraries(test_qs61_hw PRIVATE qs61_core)
+endif()
+
+option(QS61_BUILD_PLUGIN "Build JUCE VST3 / Standalone plugin" ON)
+if(QS61_BUILD_PLUGIN)
+    set(QS61_JUCE_DIR "" CACHE PATH "Path to local JUCE 8 checkout (empty: FetchContent from GitHub)")
+    if(QS61_JUCE_DIR)
+        add_subdirectory(${QS61_JUCE_DIR} juce)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(juce
+            GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+            GIT_TAG 8.0.9
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(juce)
+    endif()
+
+    set(QS61_FORMATS "" CACHE STRING "Plugin formats (default: VST3 Standalone; AU on macOS; LV2 on Linux)")
+    if(QS61_FORMATS)
+        set(FORMATS ${QS61_FORMATS})
+    else()
+        set(FORMATS VST3 Standalone)
+        if(APPLE)
+            list(APPEND FORMATS AU)
+        elseif(UNIX)
+            list(APPEND FORMATS LV2)
+        endif()
+    endif()
+
+    juce_add_plugin(AlesisQS61
+        PRODUCT_NAME "Alesis QS6.1"
+        COMPANY_NAME "Alan Marcero"
+        BUNDLE_ID "com.alanmarcero.alesisqs61"
+        PLUGIN_MANUFACTURER_CODE Amrc
+        PLUGIN_CODE Qs61
+        FORMATS ${FORMATS}
+        IS_SYNTH TRUE
+        NEEDS_MIDI_INPUT TRUE
+        NEEDS_MIDI_OUTPUT TRUE
+        IS_MIDI_EFFECT FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        VST3_CATEGORIES Instrument Synth
+        AU_MAIN_TYPE kAudioUnitType_MusicDevice
+        LV2URI "https://github.com/alanmarcero/alesis-qs61-emulator"
+        MICROPHONE_PERMISSION_ENABLED FALSE)
+
+    set(QS61_PLUGIN_SOURCES
+        src/PluginProcessor.cpp
+        src/PluginEditor.cpp
+        src/ui/Qs61LcdView.cpp
+        src/ui/Qs61Panel.cpp)
+
+    target_sources(AlesisQS61 PRIVATE ${QS61_PLUGIN_SOURCES})
+    target_include_directories(AlesisQS61 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+    target_compile_definitions(AlesisQS61 PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_REPORT_APP_USAGE=0)
+    target_link_libraries(AlesisQS61
+        PRIVATE
+            qs61_core
+            juce::juce_audio_utils
+        PUBLIC
+            juce::juce_recommended_config_flags)
+
+    option(QS61_SNAPSHOT "Build headless UI screenshot and VST3 validation tool" ON)
+    if(QS61_SNAPSHOT)
+        juce_add_console_app(AlesisQS61Shot PRODUCT_NAME "AlesisQS61Shot")
+        target_sources(AlesisQS61Shot PRIVATE tools/snapshot.cpp ${QS61_PLUGIN_SOURCES})
+        target_include_directories(AlesisQS61Shot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+        target_compile_definitions(AlesisQS61Shot PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_DISPLAY_SPLASH_SCREEN=0
+            JUCE_REPORT_APP_USAGE=0
+            JUCE_STANDALONE_APPLICATION=1
+            JucePlugin_Build_Standalone=0
+            JUCE_PLUGINHOST_VST3=1
+            JUCE_MODAL_LOOPS_PERMITTED=1)
+        target_link_libraries(AlesisQS61Shot PRIVATE
+            qs61_core
+            juce::juce_audio_utils
+            juce::juce_audio_processors
+            juce::juce_recommended_config_flags)
+    endif()
+endif()

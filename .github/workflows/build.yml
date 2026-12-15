@@ -1,0 +1,98 @@
+# Builds Alesis QS6.1 Hardware-Level Emulator for Windows (VST3, Standalone EXE),
+# macOS (VST3, AU, Standalone; Universal arm64+x86_64), and Linux (VST3, LV2, Standalone).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & build pure C++17 H8/510 hardware tests
+        run: cmake -B build-tests -DCMAKE_BUILD_TYPE=Release -DQS61_BUILD_PLUGIN=OFF && cmake --build build-tests --parallel 4
+      - name: Run H8/510 CPU & peripheral tests
+        run: ./build-tests/test_h8510
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows-x64
+          - os: macos-15
+            name: macOS-Universal
+          - os: ubuntu-22.04
+            name: Linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev \
+            libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxrender-dev \
+            libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DQS61_BUILD_PLUGIN=ON -DQS61_SNAPSHOT=OFF
+
+      - name: Configure (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DQS61_BUILD_PLUGIN=ON -DQS61_SNAPSHOT=OFF
+
+      - name: Build VST3 & Standalone
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Run H8/510 CPU tests
+        shell: bash
+        run: |
+          if [ -f build/Release/test_h8510.exe ]; then
+            ./build/Release/test_h8510.exe
+          elif [ -f build/test_h8510.exe ]; then
+            ./build/test_h8510.exe
+          else
+            ./build/test_h8510
+          fi
+
+      - name: Package Windows artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/Standalone/Alesis QS6.1.exe" dist/
+          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/VST3/Alesis QS6.1.vst3" dist/
+          Compress-Archive -Path dist/* -DestinationPath "Alesis-QS6.1-${{ matrix.name }}.zip"
+
+      - name: Package macOS / Linux artifacts
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp -R build/AlesisQS61_artefacts/Release/Standalone/* dist/ || cp -R build/AlesisQS61_artefacts/Standalone/* dist/
+          cp -R build/AlesisQS61_artefacts/Release/VST3/* dist/ || cp -R build/AlesisQS61_artefacts/VST3/* dist/
+          if [ -d build/AlesisQS61_artefacts/Release/AU ]; then cp -R build/AlesisQS61_artefacts/Release/AU/* dist/; fi
+          if [ -d build/AlesisQS61_artefacts/AU ]; then cp -R build/AlesisQS61_artefacts/AU/* dist/; fi
+          if [ -d build/AlesisQS61_artefacts/Release/LV2 ]; then cp -R build/AlesisQS61_artefacts/Release/LV2/* dist/; fi
+          if [ -d build/AlesisQS61_artefacts/LV2 ]; then cp -R build/AlesisQS61_artefacts/LV2/* dist/; fi
+          tar -czf "Alesis-QS6.1-${{ matrix.name }}.tar.gz" -C dist .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Alesis-QS6.1-${{ matrix.name }}
+          path: |
+            Alesis-QS6.1-*.zip
+            Alesis-QS6.1-*.tar.gz
