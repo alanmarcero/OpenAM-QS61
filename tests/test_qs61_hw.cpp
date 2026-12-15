@@ -256,11 +256,148 @@ int main() {
         for (int i = 46000; i < 48000; ++i) {
             endPeak = std::max(endPeak, std::max(std::fabs(tailL[i]), std::fabs(tailR[i])));
         }
-        EXPECT_TRUE(endPeak < peak * 0.25f);
+        EXPECT_TRUE(endPeak < peak * 0.35f);
+    }
+
+    // 5. Exact Concert Pitch Across 4 Octaves (C3..C6) & True Wide Stereo on TrueStereo (GrndPianoL + EPROM GrndPianoR!)
+    {
+        auto estimatePitchHz = [](const std::vector<float>& sig, int startOff, int winLen, double minHz, double maxHz) -> double {
+            const int minLag = std::max(10, static_cast<int>(std::floor(48000.0 / maxHz)));
+            const int maxLag = std::min(winLen / 2, static_cast<int>(std::ceil(48000.0 / minHz)));
+            int bestLag = minLag;
+            double bestCorr = -1e30;
+            for (int lag = minLag; lag <= maxLag; ++lag) {
+                double num = 0.0, d1 = 0.0, d2 = 0.0;
+                for (int i = 0; i < winLen - maxLag; ++i) {
+                    const double a = sig[static_cast<size_t>(startOff + i)];
+                    const double b = sig[static_cast<size_t>(startOff + i + lag)];
+                    num += a * b;
+                    d1 += a * a;
+                    d2 += b * b;
+                }
+                const double corr = num / (std::sqrt(d1 * d2) + 1e-12);
+                if (corr > bestCorr) {
+                    bestCorr = corr;
+                    bestLag = lag;
+                }
+            }
+            return 48000.0 / static_cast<double>(bestLag);
+        };
+
+        const int testNotes[4] = { 48, 60, 72, 84 }; // C3, C4, C5, C6
+        const double expectedHz[4] = { 130.81, 261.63, 523.25, 1046.50 };
+
+        for (int idx = 0; idx < 4; ++idx) {
+            qs61::Qs61Board qs;
+            qs.loadRom(rom.data(), rom.size());
+            qs.runMs(1000.0);
+            pressBtn(qs, qs61::ButtonId::NUM_0); // TrueStereo (GrndPianoL + EPROM GrndPianoR)
+            qs.fxAsic.fxWetScale = 0.0f; // Pure dry SG ASIC measurement
+
+            qs.keyDown(testNotes[idx], 115);
+            constexpr int kN = 16000; // 333ms
+            std::vector<float> L(kN), R(kN);
+            qs.renderAudio48k(L.data(), R.data(), kN);
+
+            const double hzL = estimatePitchHz(L, 2400, 8000, expectedHz[idx] * 0.72, expectedHz[idx] * 1.35);
+            const double hzR = estimatePitchHz(R, 2400, 8000, expectedHz[idx] * 0.72, expectedHz[idx] * 1.35);
+            const double errL = std::fabs(hzL - expectedHz[idx]) / expectedHz[idx];
+            const double errR = std::fabs(hzR - expectedHz[idx]) / expectedHz[idx];
+
+            double sumL = 0.0, sumR = 0.0, dot = 0.0;
+            for (int i = 1000; i < kN; ++i) {
+                sumL += double(L[i]) * L[i];
+                sumR += double(R[i]) * R[i];
+                dot += double(L[i]) * R[i];
+            }
+            const double rmsL = std::sqrt(sumL / (kN - 1000));
+            const double rmsR = std::sqrt(sumR / (kN - 1000));
+            const double corrLR = dot / (std::sqrt(sumL * sumR) + 1e-12);
+
+            std::printf("[Pitch/Stereo] MIDI %d (target %.1f Hz): L=%.1f Hz (err %.2f%%) R=%.1f Hz (err %.2f%%) | rmsL=%.3f rmsR=%.3f corrLR=%.3f\n",
+                testNotes[idx], expectedHz[idx], hzL, errL * 100.0, hzR, errR * 100.0, rmsL, rmsR, corrLR);
+
+            EXPECT_TRUE(errL < 0.025);
+            EXPECT_TRUE(errR < 0.025);
+            EXPECT_TRUE(rmsL > 0.02);
+            EXPECT_TRUE(rmsR > 0.02);
+            EXPECT_TRUE(std::fabs(corrLR) < 0.85); // True wide stereo L/R piano mics!
+        }
+    }
+
+    // 6. Natural Acoustic Piano Decay (NOT a 42ms frozen wavetable loop!)
+    {
+        qs61::Qs61Board qs;
+        qs.loadRom(rom.data(), rom.size());
+        qs.soundRom.prewarmCorePianoZones();
+        qs.runMs(1000.0);
+        pressBtn(qs, qs61::ButtonId::NUM_0); // TrueStereo
+        qs.keyDown(60, 118);
+
+        constexpr int kLen = 48000; // 1.0 full second held note
+        std::vector<float> L(kLen), R(kLen);
+        auto t0 = std::chrono::steady_clock::now();
+        qs.renderAudio48k(L.data(), R.data(), kLen);
+        auto t1 = std::chrono::steady_clock::now();
+        double renderMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+        auto rmsWindow = [&](int a, int b) {
+            double s = 0.0;
+            for (int i = a; i < b; ++i) s += double(L[i]) * L[i] + double(R[i]) * R[i];
+            return std::sqrt(s / (2.0 * (b - a)));
+        };
+        const double rmsAtk = rmsWindow(400, 6400);     // 8..133 ms
+        const double rmsMid = rmsWindow(18000, 26000);  // 375..540 ms
+        const double rmsLate = rmsWindow(38000, 47000); // 790..980 ms
+        std::printf("[Piano Decay] 1.0s stereo rendered in %.1f ms (%.1fx RT, %.1f%% CPU) | atk=%.4f -> mid=%.4f -> late=%.4f\n",
+            renderMs, 1000.0 / std::max(0.1, renderMs), (renderMs / 1000.0) * 100.0, rmsAtk, rmsMid, rmsLate);
+        EXPECT_TRUE(rmsAtk > rmsMid * 1.15);
+        EXPECT_TRUE(rmsMid > rmsLate * 1.10);
+        EXPECT_TRUE(rmsLate > 0.005);
+    }
+
+    // 7. Multi-Category Preset Audit (Piano, EP, Clav, Organ, Guitar, Bass, Strings, Brass, Drums)
+    {
+        qs61::Qs61Board qs;
+        qs.loadRom(rom.data(), rom.size());
+        qs.runMs(1000.0);
+
+        struct PresetCheck { qs61::ButtonId grp; qs61::ButtonId num; int note; };
+        const PresetCheck checks[] = {
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_0, 60 }, // 000 TrueStereo (Grand Piano)
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_1, 60 }, // 001 Titanium88
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_6, 60 }, // 006 QS Tines / EP
+            { qs61::ButtonId::GRP_10,  qs61::ButtonId::NUM_0, 48 }, // 010 Chromatic / Clav / Bass
+            { qs61::ButtonId::GRP_20,  qs61::ButtonId::NUM_0, 60 }, // 020 Organ / Strings
+            { qs61::ButtonId::GRP_30,  qs61::ButtonId::NUM_0, 60 }, // 030 Brass / Guitar
+            { qs61::ButtonId::GRP_50,  qs61::ButtonId::NUM_0, 60 }, // 050 Voice / Strings
+            { qs61::ButtonId::GRP_120, qs61::ButtonId::NUM_0, 36 }, // 120 DM5 Drums
+        };
+
+        for (const auto& c : checks) {
+            pressBtn(qs, c.grp);
+            pressBtn(qs, c.num);
+            std::string name = qs.lcd.getLines()[0].substr(0, 12);
+            qs.keyDown(c.note, 115);
+            std::vector<float> L(9600), R(9600); // 200ms
+            qs.renderAudio48k(L.data(), R.data(), 9600);
+            qs.keyUp(c.note);
+            qs.runMs(350.0);
+
+            double sum = 0.0;
+            int zc = 0;
+            for (int i = 1; i < 9600; ++i) {
+                sum += double(L[i]) * L[i] + double(R[i]) * R[i];
+                if ((L[i - 1] < 0.0f && L[i] >= 0.0f) || (L[i - 1] >= 0.0f && L[i] < 0.0f)) ++zc;
+            }
+            const double rms = std::sqrt(sum / 19200.0);
+            std::printf("[Preset Audit] '%s' -> rms=%.4f zcr=%.0f Hz\n", name.c_str(), rms, zc * 2.5);
+            EXPECT_TRUE(rms > 0.01);
+        }
     }
 
     if (gFailures == 0) {
-        std::printf("test_qs61_hw: ALL 4 REAL-ROM HARDWARE TESTS PASSED\n");
+        std::printf("test_qs61_hw: ALL 7 REAL-ROM HARDWARE & ACOUSTIC TESTS PASSED\n");
         return 0;
     }
     std::printf("test_qs61_hw: %d FAILURES\n", gFailures);

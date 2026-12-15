@@ -175,6 +175,7 @@ bool AlesisQs61Processor::loadFirmwareFile(const juce::File& file, bool preserve
     syncPanelFromParameters();
     // Pre-boot 1.1 s of emulated H8/510 firmware time so LCD & FX ASIC are live immediately!
     board_.runMs(1100.0);
+    board_.soundRom.prewarmCorePianoZones();
 
     // Tap Program 0 ("TrueStereo") on fresh cold boot so LCD displays program name immediately
     if (!preserveSram) {
