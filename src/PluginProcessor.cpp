@@ -19,9 +19,9 @@ float hermite4(float y0, float y1, float y2, float y3, float t) {
 
 juce::PropertiesFile::Options makeSettingsOptions() {
     juce::PropertiesFile::Options opts;
-    opts.applicationName = "AlesisQS61";
+    opts.applicationName = "OpenAM-QS61";
     opts.filenameSuffix = ".settings";
-    opts.folderName = "AlesisQS61";
+    opts.folderName = "OpenAM-QS61";
     opts.osxLibrarySubFolder = "Application Support";
     return opts;
 }
@@ -232,6 +232,8 @@ void AlesisQs61Processor::autoDiscoverRoms() {
     searchDirs.push_back(exeDir.getChildFile("roms"));
     searchDirs.push_back(exeDir);
     searchDirs.push_back(juce::File::getCurrentWorkingDirectory().getChildFile("roms"));
+    searchDirs.push_back(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                             .getChildFile("OpenAM-QS61").getChildFile("roms"));
     searchDirs.push_back(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                              .getChildFile("AlesisQS61").getChildFile("roms"));
     searchDirs.push_back(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"));

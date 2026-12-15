@@ -1,4 +1,4 @@
-# Alesis QS6.1 — Hardware-Level 64-Voice Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
+# OpenAM-QS61 — Hardware-Level Alesis QS6.1 64-Voice Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)
@@ -72,9 +72,9 @@ if(QS61_BUILD_PLUGIN)
     endif()
 
     juce_add_plugin(AlesisQS61
-        PRODUCT_NAME "Alesis QS6.1"
+        PRODUCT_NAME "OpenAM-QS61"
         COMPANY_NAME "Alan Marcero"
-        BUNDLE_ID "com.alanmarcero.alesisqs61"
+        BUNDLE_ID "com.alanmarcero.openamqs61"
         PLUGIN_MANUFACTURER_CODE Amrc
         PLUGIN_CODE Qs61
         FORMATS ${FORMATS}
@@ -86,7 +86,7 @@ if(QS61_BUILD_PLUGIN)
         COPY_PLUGIN_AFTER_BUILD FALSE
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
-        LV2URI "https://github.com/alanmarcero/alesis-qs61-emulator"
+        LV2URI "https://github.com/alanmarcero/OpenAM-QS61"
         MICROPHONE_PERMISSION_ENABLED FALSE)
 
     set(QS61_PLUGIN_SOURCES
