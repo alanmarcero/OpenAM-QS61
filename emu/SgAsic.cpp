@@ -27,6 +27,12 @@ void AlesisSgAsic::reset() {
     }
 }
 
+void AlesisSgAsic::invalidateVoiceCaches() {
+    for (auto& v : voices) {
+        v.cachedWave = nullptr;
+    }
+}
+
 uint8_t AlesisSgAsic::read8(int off) const {
     off &= 0x0F;
     if (off == 0x00) {
@@ -75,7 +81,6 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             const bool en = (mask & (1u << b)) != 0;
             if (en && !voice.active) {
                 voice.filterZ1 = 0.0f;
-                voice.filterZ2 = 0.0f;
             }
             voice.active = en;
         }
@@ -92,6 +97,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             lastRomReadAddr = addr;
             v.startAddr = addr;
             v.pos = static_cast<double>(addr);
+            v.cachedWave = nullptr;
             break;
         }
         case 0x88:
@@ -107,10 +113,12 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
         }
         case 0x09:
             v.loopStart = readLatch24();
+            v.cachedWave = nullptr;
             updateOneShotFlag(v);
             break;
         case 0x0A:
             v.endAddr = readLatch24();
+            v.cachedWave = nullptr;
             updateOneShotFlag(v);
             break;
         case 0x0C:
@@ -118,7 +126,6 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             break;
         case 0x1E:
             v.filterZ1 = 0.0f;
-            v.filterZ2 = 0.0f;
             break;
         case 0x22:
             v.filterTarget = readLatch16();
@@ -132,8 +139,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
         case 0x61:
             v.ampCur = static_cast<float>((static_cast<uint16_t>(regs[5]) << 8) | regs[6]);
             break;
-        case 0xE1:
-        case 0xE2: {
+        case 0xE1: {
             const uint16_t a = static_cast<uint16_t>(std::clamp(static_cast<int>(std::lround(v.ampCur)), 0, 65535));
             regs[5] = static_cast<uint8_t>((a >> 8) & 0xFFu);
             regs[6] = static_cast<uint8_t>(a & 0xFFu);
@@ -142,17 +148,30 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
         }
         case 0x62:
             break;
+        case 0xE2: {
+            // Hardware readback of register 0x42 (route / pan / ramp control, verified at 0x003190 & 0x0031B1)
+            regs[5] = v.routeReg;
+            regs[6] = 0;
+            regs[7] = 0;
+            break;
+        }
         case 0x63:
             v.ampTarget = 0;
             v.ampCur = 0.0f;
             v.filterZ1 = 0.0f;
-            v.filterZ2 = 0.0f;
             v.phaseInc = 0;
+            v.cachedWave = nullptr;
             break;
         case 0x42:
+            // Bits 6..4 = 7-position stereo pan (0=L, 3=Center, 6=R), bits 1..0 = amp/filter ramp rate
             v.routeReg = regs[5];
+            // Voice-steal fast fade (firmware sets bit0=1, bit1=0 and polls 0xE1 until ampCur < 0x0800)
+            if ((v.routeReg & 0x03u) == 0x01u && v.ampTarget == 0) {
+                v.ampCur = std::min(v.ampCur, 1024.0f);
+            }
             break;
         case 0x43:
+            // 8-bit FX send level (0..255)
             v.panReg = regs[5];
             break;
         default:
@@ -174,14 +193,16 @@ void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& ou
     float s2L = 0.0f, s2R = 0.0f;
     float s3L = 0.0f, s3R = 0.0f;
 
-    constexpr float kRampCoeff = 1.0f / 96.0f;
+    const bool useExternal = soundRom_.hasExternalRom();
 
     for (int i = 0; i < 64; ++i) {
         SgVoiceState& v = voices[static_cast<size_t>(i)];
         if (!v.active) continue;
 
-        v.ampCur += (static_cast<float>(v.ampTarget) - v.ampCur) * kRampCoeff;
-        v.filterCur += (static_cast<float>(v.filterTarget) - v.filterCur) * kRampCoeff;
+        // Hardware ramp speed from routeReg[1:0]: fast steal vs normal smooth 2ms tick
+        const float rampCoeff = ((v.routeReg & 0x03u) == 0x01u) ? (1.0f / 16.0f) : (1.0f / 80.0f);
+        v.ampCur += (static_cast<float>(v.ampTarget) - v.ampCur) * rampCoeff;
+        v.filterCur += (static_cast<float>(v.filterTarget) - v.filterCur) * (1.0f / 80.0f);
 
         if (v.ampCur < 1.0f && v.ampTarget == 0) {
             v.ampCur = 0.0f;
@@ -193,12 +214,31 @@ void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& ou
         const uint32_t effLoopStart = (v.loopStart >= v.startAddr && v.loopStart < effEnd)
             ? v.loopStart : v.startAddr;
 
-        const int idx0 = static_cast<int>(std::floor(v.pos));
+        const uint32_t idx0 = static_cast<uint32_t>(std::floor(v.pos));
+        uint32_t idx1 = idx0 + 1u;
+        if (idx1 >= effEnd) {
+            idx1 = v.isOneShot ? (effEnd > 0u ? effEnd - 1u : 0u) : effLoopStart;
+        }
         const float frac = static_cast<float>(v.pos - static_cast<double>(idx0));
-        const float x0 = soundRom_.readSample(idx0, v.startAddr, effLoopStart, effEnd, v.isOneShot);
-        const float x1 = soundRom_.readSample(idx0 + 1, v.startAddr, effLoopStart, effEnd, v.isOneShot);
+
+        float x0 = 0.0f, x1 = 0.0f;
+        if (useExternal) {
+            x0 = soundRom_.readExternalSample(idx0);
+            x1 = soundRom_.readExternalSample(idx1);
+        } else {
+            const uint32_t gen = soundRom_.cacheGeneration();
+            if (v.cachedWave == nullptr || v.cachedGen != gen) {
+                v.cachedWave = soundRom_.resolveVirtualWave(v.startAddr, effLoopStart, effEnd, v.isOneShot);
+                v.cachedGen = soundRom_.cacheGeneration();
+            }
+            if (v.cachedWave != nullptr) {
+                x0 = Qs61SoundRom::readFromEntry(*v.cachedWave, idx0);
+                x1 = Qs61SoundRom::readFromEntry(*v.cachedWave, idx1);
+            }
+        }
         const float raw = x0 + (x1 - x0) * frac;
 
+        // Advance 2.14 fixed-point phase accumulator
         const double step = static_cast<double>(v.phaseInc) / pitchUnity;
         v.pos += step;
         if (v.pos >= static_cast<double>(effEnd)) {
@@ -207,22 +247,25 @@ void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& ou
                 v.ampCur = 0.0f;
                 v.ampTarget = 0;
             } else {
-                const double loopSpan = static_cast<double>(std::max<uint32_t>(16u, effEnd - effLoopStart));
+                const double loopSpan = static_cast<double>(std::max<uint32_t>(1u, effEnd - effLoopStart));
                 v.pos = static_cast<double>(effLoopStart) + std::fmod(v.pos - static_cast<double>(effLoopStart), loopSpan);
             }
         }
 
-        const float a = std::clamp(v.filterCur / 65536.0f, 0.0f, 0.996f);
+        // Keith Barr 1-pole non-resonant digital lowpass filter:
+        //   filterCur in 0..65535 -> pole a = filterCur / 65536 (0xFFFE = dark, 0x10D2 = wide open)
+        const float a = std::clamp(v.filterCur / 65536.0f, 0.0f, 0.9995f);
         const float y1 = (1.0f - a) * raw + a * v.filterZ1;
         v.filterZ1 = y1;
 
-        const float amp = (v.ampCur / 65535.0f) * 0.24f;
+        // Clean linear gain scaled for studio-present 64-voice headroom
+        const float amp = (v.ampCur / 65535.0f) * 0.38f;
         const float sig = y1 * amp;
         v.lastSample = sig;
 
-        const float panNorm = ((v.routeReg & 0x0Fu) <= 6u)
-            ? std::clamp(0.5f + (static_cast<int>(v.routeReg & 0x07u) - 3) * 0.14f, 0.0f, 1.0f)
-            : 0.5f;
+        // Hardware 7-position stereo panning from register 0x42 bits 6..4 (verified on TrueStereo: 0x02=L, 0x32=C, 0x62=R)
+        const int panStep = std::clamp(static_cast<int>((v.routeReg >> 4) & 0x07u), 0, 6);
+        const float panNorm = static_cast<float>(panStep) / 6.0f; // 0.0 = Hard Left, 0.5 = Center, 1.0 = Hard Right
         const float gainL = std::cos(panNorm * kHalfPi) * 1.41421356f;
         const float gainR = std::sin(panNorm * kHalfPi) * 1.41421356f;
 
@@ -231,12 +274,18 @@ void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& ou
         dryL += L;
         dryR += R;
 
-        const float fxSend = (static_cast<float>(v.panReg) / 255.0f) * 0.55f;
-        const int bus = (v.routeReg >> 4) & 3;
-        if (bus == 0) { s0L += L * fxSend; s0R += R * fxSend; s2L += L * fxSend * 0.45f; s2R += R * fxSend * 0.45f; }
-        else if (bus == 1) { s1L += L * fxSend; s1R += R * fxSend; s2L += L * fxSend * 0.35f; s2R += R * fxSend * 0.35f; }
-        else if (bus == 2) { s2L += L * fxSend; s2R += R * fxSend; }
-        else { s3L += L * fxSend; s3R += R * fxSend; s2L += L * fxSend * 0.3f; s2R += R * fxSend * 0.3f; }
+        // Register 0x43 = FX send level (0..255); route primarily into warm Alesis stereo hall/plate reverb + subtle chorus
+        const float fxSend = (static_cast<float>(v.panReg) / 255.0f) * 0.36f;
+        if (fxSend > 0.001f) {
+            s2L += L * fxSend;
+            s2R += R * fxSend;
+            s0L += L * fxSend * 0.22f;
+            s0R += R * fxSend * 0.22f;
+            if (v.routeReg & 0x08u) {
+                s1L += L * fxSend * 0.35f;
+                s1R += R * fxSend * 0.35f;
+            }
+        }
     }
 
     float fxL = 0.0f, fxR = 0.0f;

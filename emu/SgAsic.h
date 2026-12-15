@@ -18,13 +18,14 @@ struct SgVoiceState {
     uint16_t filterTarget = 0xFFFF;
     float filterCur = 65535.0f;
     float filterZ1 = 0.0f;
-    float filterZ2 = 0.0f;
     uint16_t ampTarget = 0;
     float ampCur = 0.0f;
-    uint8_t routeReg = 0;
-    uint8_t panReg = 0x80;
+    uint8_t routeReg = 0x32; // 0x42: bits 6..4 = 7-pos stereo pan (0=L,3=C,6=R), bits 1..0 = ramp rate
+    uint8_t panReg = 0x00;   // 0x43: 8-bit FX bus send level (0..255)
     bool isOneShot = false;
     float lastSample = 0.0f;
+    const SynthWaveCacheEntry* cachedWave = nullptr;
+    uint32_t cachedGen = 0;
 };
 
 struct SgVoiceSnap {
@@ -69,6 +70,7 @@ public:
 
     explicit AlesisSgAsic(Qs61SoundRom& soundRom);
     void reset();
+    void invalidateVoiceCaches();
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
 

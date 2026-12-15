@@ -63,10 +63,12 @@ RomLoadInfo Qs61Board::loadRom(const uint8_t* rawBytes, size_t len, bool preserv
 
 void Qs61Board::loadSampleRom(const uint8_t* bytes, size_t len, bool littleEndian) {
     soundRom.loadExternalRom(bytes, len, littleEndian);
+    sgAsic.invalidateVoiceCaches();
 }
 
 void Qs61Board::unloadSampleRom() {
     soundRom.unloadExternalRom();
+    sgAsic.invalidateVoiceCaches();
 }
 
 void Qs61Board::reset(bool preserveSram) {

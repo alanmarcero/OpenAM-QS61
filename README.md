@@ -33,8 +33,8 @@ Live front-panel navigation into `EDIT SELECT` -> `SND1:VOICE`, displaying wavef
 | **Custom HD44780 LCD Glass** | `0x00FF80 – 0x00FF81` | Vector 5×8 pixel dot-matrix renderer + custom Alesis CGRAM decoder for 3-digit 7-segment numbers (`000–127`), `PROG`/`MIX`/`EDIT`/`MIDI` annunciators, and Controller A–D bar graphs. |
 | **Front Panel Matrix & ADC** | Ports 3, 4, 6 + `ADDRA/B/D` | Hardware-verified 6×6 matrix (all 36 tactile buttons), Sustain pedal (`P4.7`), and 4-way muxed ADC (`Controllers A–D`, `Pitch Wheel`, `Mod Wheel`, `Aftertouch`, `Pedal 1`). |
 | **Alesis Keyscan ASIC** | `0x00FF90` + `IRQ0` (vec 32) | 61-key (`C2–C7`, MIDI `36–96`) velocity-sensitive keyboard scanner with travel-time encoding fed into the ROM's velocity curve tables. |
-| **Alesis SG ASIC (64 Voices)** | `0x00FFA0 – 0x00FFA8` | 64-voice 48 kHz PCM engine with `2.14` fixed-point phase accumulators (`0x4000` unity), Keith Barr 1-pole digital LPF (`a1 = reg22 / 65536`), smooth per-sample amp/filter ramping, and Sound ROM `0x08`/`0x98` readback. |
-| **16 MB Sound ROM** | External `.bin`/`.rom`/`.zip` or Virtual SROM | Loads an optional 16 MB hardware Sound ROM dump, or generates a spec-compliant 1,099-wave Sound ROM directory from EPROM `0x010744`/`0x010784` with phase-locked 48 kHz PCM waveforms. |
+| **Alesis SG ASIC (64 Voices)** | `0x00FFA0 – 0x00FFA8` | 64-voice 48 kHz PCM engine with `2.14` fixed-point phase accumulators (`0x4000` unity), Keith Barr 1-pole digital LPF (`a1 = reg22 / 65536`), `0x42` 7-position stereo pan & ramp control, `0x43` FX send level, and Sound ROM `0x08`/`0x98` readback. |
+| **16 MB Sound ROM** | External `.bin`/`.rom`/`.zip` or Multi-Zone Virtual SROM | Loads an optional 16 MB hardware Sound ROM dump, or builds a 1-based multi-zone (up to 8 keyzones/wave) Alesis Sound ROM from EPROM `0x010744`/`0x010784` plus parses all EPROM-embedded multisample overrides (`0x010002..0x010743`, including 20-zone `GrndPianoR`) with 2+ second physically-modeled piano, Karplus-Strong plucked strings, FM/Rhodes/Wurlitzer EPs, drawbar B3 organs, brass/strings/woodwinds, analog synths, and drums. |
 | **Alesis FX ASIC** | `0x00FFB0 – 0x00FFBF` | 128-step microcode/register interface + frame-sync handshake (`0xFFB7`/`0xFFBB`) driving a 4-bus stereo DSP (Modulated Chorus, Stereo Delay, Plate/Hall Reverb, Overdrive). |
 | **DAW & Standalone Integration** | VST3 / Standalone EXE (JUCE 8) | Native 48 kHz lockstep + cubic Hermite resampler for any DAW sample rate (`44.1–192 kHz`), sample-accurate MIDI In/Out, APVTS automation (`VOL`, `CTRL A–D`, `PITCH`, `MOD`, `SUSTAIN`, `FX MIX`), and full 128 KB SRAM project recall. |
 
@@ -77,7 +77,7 @@ Copy `Alesis QS6.1.vst3` into `C:\Program Files\Common Files\VST3\` to use it in
 # Pure C++17 H8/510 CPU & peripheral unit tests (5 tests, no ROM required)
 .\build\test_h8510.exe
 
-# Real-ROM hardware boot, 6x6 matrix, ADC bar graph, and 48 kHz SG ASIC audio tests (4 tests)
+# Real-ROM hardware boot, 6x6 matrix, ADC bar graph, 4-octave pitch, stereo pan, and multi-preset audio tests (7 tests)
 .\build\test_qs61_hw.exe
 
 # Real VST3 host scan, 44.1 kHz resampling, state recall, and native editor validation
@@ -92,7 +92,7 @@ Copy `Alesis QS6.1.vst3` into `C:\Program Files\Common Files\VST3\` to use it in
 | 6×6 Button Matrix, 4-Way Muxed ADC, Keyscan ASIC | **Hardware-verified** | Every button coordinate, slider mux channel, and keyscan velocity word verified against live firmware execution. |
 | HD44780 LCD + CGRAM 7-Segment & Bar Graphs | **Hardware-verified** | Decoded directly from firmware CGRAM tables (`0x007ED8`, `0x007F00`). |
 | SG ASIC Register Protocol, Pitch (`2.14`), 1-Pole LPF | **Hardware-verified** | Verified against ROM pitch/filter tables (`0x010EDC`, `0x010FE0`) and live voice dumps across all preset banks. |
-| Sample Audio (without external 16 MB Sound ROM) | **Synthesized Virtual SROM** | Uses a spec-compliant directory read from EPROM `0x010744`/`0x010784` with synthesized 48 kHz waveforms; load a real 16 MB Sound ROM for original mask-ROM samples. |
+| Sample Audio (without external 16 MB Sound ROM) | **Multi-Zone Virtual SROM** | 1-based multi-zone directory from EPROM `0x010744`/`0x010784` + EPROM embedded header parser (`0x010002..0x010743`) with 2+ sec physically-modeled acoustic/electric pianos, Karplus-Strong guitars/basses, drawbar organs, FM, brass, strings, and drums; load a real 16 MB Sound ROM for original mask-ROM samples. |
 | FX ASIC DSP Audio | **Behavioral Model** | Register & microcode frame-sync handshake is hardware-exact; audio processing uses a 4-bus stereo chorus/delay/reverb/overdrive model rather than executing raw FXCHIP microcode opcodes. |
 
 ## License & Disclaimer

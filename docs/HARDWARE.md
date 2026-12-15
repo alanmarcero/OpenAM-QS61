@@ -84,18 +84,27 @@ Voice index `0..63` is selected via `0x00FFA3`; command byte is written to `0x00
 | `0x1E` | W | 16-bit (`A6:A7`) | Filter delay-line clear. |
 | `0x22` / `0x60` | W | 16-bit / 24-bit | 1-pole LPF cutoff target (`0x22`) and immediate value (`0x60`); $a_1 = \text{reg} / 65536$. |
 | `0x23` / `0x61` / `0xE1` | W / W / R | 16-bit / 24-bit | Linear amplitude target (`0x23`), immediate value (`0x61`), and live readback (`0xE1`, used for voice stealing). |
-| `0x42` / `0x43` | W | 8-bit (`A5`) | Output routing / FX bus select (`0x42`) and stereo pan / FX send level (`0x43`). |
+| `0x42` / `0xE2` | W / R | 8-bit (`A5`) | Stereo pan (`bits 6:4`, 7-position `0`=Left .. `3`=Center .. `6`=Right) and amp/filter ramp rate (`bits 1:0`, `01` = fast voice-steal fade). |
+| `0x43` | W | 8-bit (`A5`) | FX bus send level (`0x00`..`0xFF`). |
 | `0x63` | W | 24-bit | Voice clear / mute. |
 
 ## 8. 16 MB Sound ROM Directory Format
 
-The firmware EPROM stores the 64-group directory index at `0x010744` (wave counts per group) and `0x010784` (24-bit Sound ROM start addresses across `0x00000A..0x0196FF`). Each single-zone waveform entry occupies 15 x 16-bit words:
-- Word `0`: `(groupId << 8) | waveIdx`
+The firmware EPROM stores the 64-group directory index at `0x010744` (wave counts per group), 6-character group names at `0x00947A`, and `0x010784` (24-bit Sound ROM start addresses across `0x00000A..0x0196FF`), plus embedded multi-zone override headers for select waves (`GrndPianoR` 20 zones, `VibesWave`, `NylonGuitr`, `Harp`, `Flute`, `Soft Chirp`, `Soft Rez`, `Hat Beat 1..6`, etc.) at `0x010002..0x010743`.
+
+Each waveform header occupies `8 + ((numKeyZones + 1) >> 1) + 6 * numKeyZones * numVelLayers` 16-bit words (`15` words for 1-zone waves):
+- Word `0`: `(groupId << 8) | waveIdx` (**1-based** `waveIdx = 1..count`)
 - Words `1..5`: 10-character ASCII wave name
 - Word `6`: `((numKeyZones - 1) << 8) | (numVelLayers - 1)`
-- Word `7`: Velocity split points
-- Word `8`: Key split upper bounds (packed bytes, `0x7F` = full keyboard)
-- Words `9..14`: 6-word sample descriptor (root MIDI note & fine tune, normalization gain `bits 7:2` + loop offset high, loop offset low, end low, end/start high bytes, start low).
+- Word `7`: Velocity split points (`0x8080` for 1 velocity layer)
+- Words `8 .. 8 + ((numKeyZones + 1) >> 1) - 1`: Key split upper MIDI bounds (packed bytes terminated by `0x80`)
+- Descriptor entries (6 words each):
+  - `+0`: `(rootMidi << 8) | fineTune` (effective pitch root = `rootMidi + fineTune / 256.0`)
+  - `+1`: Normalization gain (`bits 7:2`) | `loopOffset[17:16]` (`bits 1:0`)
+  - `+2`: `loopOffset[15:0]`
+  - `+3`: `endAddr[15:0]`
+  - `+4`: `(softAttackFlag << 15) | (endAddr[22:16] << 8) | startAddr[22:16]`
+  - `+5`: `startAddr[15:0]`
 
 ## 9. Alesis FX ASIC (`0x00FFB0..0x00FFBF`)
 
