@@ -28,10 +28,11 @@ add_library(qs61_core STATIC
     emu/SgAsic.cpp
     emu/FxAsic.cpp
     emu/Qs61Board.cpp)
-target_include_directories(qs61_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
+    target_include_directories(qs61_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(qs61_core PRIVATE /O2 /W3)
 else()
+    target_compile_options(qs61_core PUBLIC -iquote "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(qs61_core PRIVATE -O3 -Wall -Wextra)
 endif()
 
@@ -92,11 +93,12 @@ if(QS61_BUILD_PLUGIN)
     set(QS61_PLUGIN_SOURCES
         src/PluginProcessor.cpp
         src/PluginEditor.cpp
+        src/ui/Qs61Artwork.cpp
         src/ui/Qs61LcdView.cpp
         src/ui/Qs61Panel.cpp)
 
     target_sources(AlesisQS61 PRIVATE ${QS61_PLUGIN_SOURCES})
-    target_include_directories(AlesisQS61 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+    target_include_directories(AlesisQS61 PRIVATE src)
     target_compile_definitions(AlesisQS61 PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
@@ -114,7 +116,7 @@ if(QS61_BUILD_PLUGIN)
     if(QS61_SNAPSHOT)
         juce_add_console_app(AlesisQS61Shot PRODUCT_NAME "AlesisQS61Shot")
         target_sources(AlesisQS61Shot PRIVATE tools/snapshot.cpp ${QS61_PLUGIN_SOURCES})
-        target_include_directories(AlesisQS61Shot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} src)
+        target_include_directories(AlesisQS61Shot PRIVATE src)
         target_compile_definitions(AlesisQS61Shot PRIVATE
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
