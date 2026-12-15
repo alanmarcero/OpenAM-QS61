@@ -1,14 +1,23 @@
-node_modules/
+build/
+build-*/
+out/
 dist/
-coverage/
+*.exe
+*.dll
+*.vst3
+*.lib
+*.exp
+*.obj
+*.pdb
+*.ilk
 *.log
 .DS_Store
 Thumbs.db
 # Never commit proprietary ROM or sample dumps
 *.bin
+*.BIN
 *.rom
 *.ROM
-*.BIN
 *.img
 *.IMG
 *.zip
