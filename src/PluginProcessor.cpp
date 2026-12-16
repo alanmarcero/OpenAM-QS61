@@ -444,9 +444,26 @@ void AlesisQs61Processor::prepareToPlay(double sampleRate, int samplesPerBlock) 
     dry48R_.assign(max48k, 0.0f);
     wet48L_.assign(max48k, 0.0f);
     wet48R_.assign(max48k, 0.0f);
+    monoScratchR_.assign(static_cast<size_t>(std::max(samplesPerBlock, 4096)), 0.0f);
     midiOutFramer_.reset();
     safetyLimiter_.prepare(hostSampleRate_);
+    const auto limMode = extSettings_.rt.zeroLatencyMode && extSettings_.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)
+                       ? suite::SafetyLimiter::Mode::Brickwall
+                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(extSettings_.rt.limiterMode, 0, 3));
+    safetyLimiter_.setMode(limMode);
     setLatencySamples(safetyLimiter_.latencySamples());
+}
+
+void AlesisQs61Processor::updateLatencyOnMessageThread() {
+    const auto limMode = extSettings_.rt.zeroLatencyMode && extSettings_.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)
+                       ? suite::SafetyLimiter::Mode::Brickwall
+                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(extSettings_.rt.limiterMode, 0, 3));
+    safetyLimiter_.setMasterVolumeDb(extSettings_.rt.masterVolumeDb);
+    safetyLimiter_.setMode(limMode);
+    safetyLimiter_.setCeilingDb(extSettings_.rt.limiterCeilingDb);
+    const int lat = safetyLimiter_.latencySamples();
+    if (getLatencySamples() != lat)
+        setLatencySamples(lat);
 }
 
 void AlesisQs61Processor::releaseResources() {}
@@ -523,22 +540,13 @@ void AlesisQs61Processor::drainUiCommandsLocked() {
                 break;
             }
             case CmdType::ResetBoard: {
-                const bool coldReset = (cmd.arg1 != 0);
+                // Non-blocking fallback only (uiReset executes full boot off the audio thread)
                 for (auto& tb : timedButtons_) tb.active = false;
                 for (auto& tn : timedNoteOffs_) tn.active = false;
                 uiKeys_.fill(false);
                 midiKeys_.fill(false);
-                board_.reset(!coldReset);
+                board_.reset(cmd.arg1 == 0);
                 syncPanelFromParametersLocked();
-                if (board_.romLoaded) {
-                    board_.runMs(1100.0);
-                    if (coldReset) {
-                        board_.setButton(qs61::ButtonId::NUM_0, true);
-                        board_.runMs(70.0);
-                        board_.setButton(qs61::ButtonId::NUM_0, false);
-                        board_.runMs(120.0);
-                    }
-                }
                 break;
             }
             case CmdType::Panic: {
@@ -717,9 +725,9 @@ void AlesisQs61Processor::renderSubBlockLocked(float* mainL, float* mainR,
     }
 
     const double step = 48000.0 / hostSampleRate_;
-    const int needed = std::min(static_cast<int>(std::floor(resampPhase_ + step * numFrames)) + 1,
-                                static_cast<int>(buf48L_.size()) - 6);
-    if (needed < 0) return;
+    const int maxAdvance = static_cast<int>(buf48L_.size()) - 6;
+    if (maxAdvance <= 0) return;
+    const int advance = std::clamp(static_cast<int>(std::floor(resampPhase_ + step * numFrames)), 0, maxAdvance);
 
     for (int i = 0; i < 4; ++i) {
         buf48L_[static_cast<size_t>(i)] = histL_[static_cast<size_t>(i)];
@@ -730,19 +738,19 @@ void AlesisQs61Processor::renderSubBlockLocked(float* mainL, float* mainR,
         wet48R_[static_cast<size_t>(i)] = wetHistR_[static_cast<size_t>(i)];
     }
 
-    if (needed > 0) {
-        pumpScheduledEventsLocked(needed);
+    if (advance > 0) {
+        pumpScheduledEventsLocked(advance);
         board_.renderAudioMulti48k(
             buf48L_.data() + 4, buf48R_.data() + 4,
             dL ? (dry48L_.data() + 4) : nullptr, dR ? (dry48R_.data() + 4) : nullptr,
             wL ? (wet48L_.data() + 4) : nullptr, wR ? (wet48R_.data() + 4) : nullptr,
-            needed);
+            advance);
     }
 
     for (int n = 0; n < numFrames; ++n) {
-        const int idx = static_cast<int>(std::floor(resampPhase_));
-        const float frac = static_cast<float>(resampPhase_ - static_cast<double>(idx));
-        const size_t b = static_cast<size_t>(std::clamp(idx + 1, 1, needed + 1));
+        const int idx = std::clamp(static_cast<int>(std::floor(resampPhase_)), 0, advance);
+        const float frac = static_cast<float>(std::clamp(resampPhase_ - static_cast<double>(idx), 0.0, 1.0));
+        const size_t b = static_cast<size_t>(idx + 1);
         if (mL) mL[n] = hermite4(buf48L_[b - 1], buf48L_[b], buf48L_[b + 1], buf48L_[b + 2], frac);
         if (mR) mR[n] = hermite4(buf48R_[b - 1], buf48R_[b], buf48R_[b + 1], buf48R_[b + 2], frac);
         if (dL) dL[n] = hermite4(dry48L_[b - 1], dry48L_[b], dry48L_[b + 1], dry48L_[b + 2], frac);
@@ -751,15 +759,15 @@ void AlesisQs61Processor::renderSubBlockLocked(float* mainL, float* mainR,
         if (wR) wR[n] = hermite4(wet48R_[b - 1], wet48R_[b], wet48R_[b + 1], wet48R_[b + 2], frac);
         resampPhase_ += step;
     }
-    resampPhase_ -= static_cast<double>(needed);
+    resampPhase_ = std::clamp(resampPhase_ - static_cast<double>(advance), 0.0, 1.0);
 
     for (int i = 0; i < 4; ++i) {
-        histL_[static_cast<size_t>(i)] = buf48L_[static_cast<size_t>(needed + i)];
-        histR_[static_cast<size_t>(i)] = buf48R_[static_cast<size_t>(needed + i)];
-        dryHistL_[static_cast<size_t>(i)] = dry48L_[static_cast<size_t>(needed + i)];
-        dryHistR_[static_cast<size_t>(i)] = dry48R_[static_cast<size_t>(needed + i)];
-        wetHistL_[static_cast<size_t>(i)] = wet48L_[static_cast<size_t>(needed + i)];
-        wetHistR_[static_cast<size_t>(i)] = wet48R_[static_cast<size_t>(needed + i)];
+        histL_[static_cast<size_t>(i)] = buf48L_[static_cast<size_t>(advance + i)];
+        histR_[static_cast<size_t>(i)] = buf48R_[static_cast<size_t>(advance + i)];
+        dryHistL_[static_cast<size_t>(i)] = dry48L_[static_cast<size_t>(advance + i)];
+        dryHistR_[static_cast<size_t>(i)] = dry48R_[static_cast<size_t>(advance + i)];
+        wetHistL_[static_cast<size_t>(i)] = wet48L_[static_cast<size_t>(advance + i)];
+        wetHistR_[static_cast<size_t>(i)] = wet48R_[static_cast<size_t>(advance + i)];
     }
 }
 
@@ -777,34 +785,47 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     if (numSamples <= 0) return;
 
     buffer.clear();
+    const int totalBufCh = buffer.getNumChannels();
+    if (totalBufCh <= 0) {
+        midiMessages.clear();
+        return;
+    }
 
-    auto mainBus = getBusBuffer(buffer, false, 0);
-    float* outL = mainBus.getNumChannels() > 0 ? mainBus.getWritePointer(0) : nullptr;
-    float* outR = mainBus.getNumChannels() > 1 ? mainBus.getWritePointer(1) : outL;
+    // Bounds-checked against buffer.getNumChannels() so 1-channel buffers never read OOB!
+    const int bus0Ch = getChannelCountOfBus(false, 0);
+    const int mainCh = std::min(totalBufCh, std::max(1, bus0Ch));
+    float* outL = buffer.getWritePointer(0);
+    float* outR = (mainCh > 1) ? buffer.getWritePointer(1) : outL;
+    float* renderR = outR;
+    if (mainCh == 1 && static_cast<int>(monoScratchR_.size()) >= numSamples) {
+        std::fill_n(monoScratchR_.data(), static_cast<size_t>(numSamples), 0.0f);
+        renderR = monoScratchR_.data();
+    }
 
     float* dryL = nullptr;
     float* dryR = nullptr;
-    if (getBusCount(false) > 1 && getBus(false, 1)->isEnabled()) {
-        auto dryBus = getBusBuffer(buffer, false, 1);
-        if (dryBus.getNumChannels() >= 2) {
-            dryL = dryBus.getWritePointer(0);
-            dryR = dryBus.getWritePointer(1);
-        }
+    int chOff = bus0Ch;
+    const int bus1Ch = (getBusCount(false) > 1) ? getChannelCountOfBus(false, 1) : 0;
+    if (getBusCount(false) > 1 && getBus(false, 1)->isEnabled() && bus1Ch >= 2 && chOff + 2 <= totalBufCh) {
+        dryL = buffer.getWritePointer(chOff);
+        dryR = buffer.getWritePointer(chOff + 1);
     }
+    chOff += bus1Ch;
 
     float* wetL = nullptr;
     float* wetR = nullptr;
-    if (getBusCount(false) > 2 && getBus(false, 2)->isEnabled()) {
-        auto wetBus = getBusBuffer(buffer, false, 2);
-        if (wetBus.getNumChannels() >= 2) {
-            wetL = wetBus.getWritePointer(0);
-            wetR = wetBus.getWritePointer(1);
-        }
+    const int bus2Ch = (getBusCount(false) > 2) ? getChannelCountOfBus(false, 2) : 0;
+    if (getBusCount(false) > 2 && getBus(false, 2)->isEnabled() && bus2Ch >= 2 && chOff + 2 <= totalBufCh) {
+        wetL = buffer.getWritePointer(chOff);
+        wetR = buffer.getWritePointer(chOff + 1);
     }
 
     const auto rt = rtSettingsBuf_.read();
+    const auto limMode = rt.zeroLatencyMode && rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)
+                       ? suite::SafetyLimiter::Mode::Brickwall
+                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(rt.limiterMode, 0, 3));
     safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(rt.limiterMode));
+    safetyLimiter_.setMode(limMode);
 
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
@@ -833,23 +854,27 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     for (const auto metadata : midiMessages) {
         const int pos = std::clamp(metadata.samplePosition, cursor, numSamples);
         if (pos > cursor) {
-            renderSubBlockLocked(outL, outR, dryL, dryR, wetL, wetR, cursor, pos - cursor);
+            renderSubBlockLocked(outL, renderR, dryL, dryR, wetL, wetR, cursor, pos - cursor);
             cursor = pos;
         }
         handleMidiEventLocked(metadata.getMessage(), rt);
     }
     if (cursor < numSamples) {
-        renderSubBlockLocked(outL, outR, dryL, dryR, wetL, wetR, cursor, numSamples - cursor);
+        renderSubBlockLocked(outL, renderR, dryL, dryR, wetL, wetR, cursor, numSamples - cursor);
     }
     midiMessages.clear();
 
-    if (outL != nullptr && outR != nullptr) {
+    if (outL != nullptr && renderR != nullptr) {
         safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
-        safetyLimiter_.process(outL, outR, numSamples);
+        safetyLimiter_.process(outL, renderR, numSamples);
         auto& bridge = suite::StandaloneAudioBridge::instance();
-        bridge.mixMetronomeIfEnabled(outL, outR, numSamples, hostSampleRate_);
-        const float* tapPtrs[2] = { outL, outR };
+        bridge.mixMetronomeIfEnabled(outL, renderR, numSamples, hostSampleRate_);
+        const float* tapPtrs[2] = { outL, renderR };
         bridge.tapAudioBlock(tapPtrs, 2, numSamples);
+        if (mainCh == 1 && renderR != outL) {
+            for (int i = 0; i < numSamples; ++i)
+                outL[i] = 0.5f * (outL[i] + renderR[i]);
+        }
     }
 
     float pkL = 0.0f, pkR = 0.0f;
@@ -962,6 +987,7 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
                             extSettings_.rt.limiterMode = prevLim;
                         }
                         rtSettingsBuf_.publish(extSettings_.rt);
+                        updateLatencyOnMessageThread();
                     }
                 }
                 if (auto abTree = root.getChildWithName("OpenAMAbCompare"); abTree.isValid()) {
@@ -1023,8 +1049,8 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
                 }
                 patchDirty_.store(false, std::memory_order_relaxed);
                 lastSavedBlock_ = capturePatchStateBlock();
-                lastSession_.onExternalStateRestored();
-                return;
+                // Must break out of suppress scope BEFORE calling onExternalStateRestored()!
+                goto finishExternalRestore;
             }
         }
 
@@ -1083,6 +1109,7 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
         }
         publishUiSnapshotLocked();
     }
+finishExternalRestore:
     lastSession_.onExternalStateRestored();
 }
 
@@ -1159,10 +1186,24 @@ void AlesisQs61Processor::uiAuditionChord() {
 }
 
 void AlesisQs61Processor::uiReset(bool coldReset) {
-    UiCmd cmd;
-    cmd.type = CmdType::ResetBoard;
-    cmd.arg1 = coldReset ? 1 : 0;
-    uiCmdFifo_.push(cmd);
+    // Execute heavy 1.29s H8/510 boot sequence off the audio thread so processBlock() never stalls!
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    for (auto& tb : timedButtons_) tb.active = false;
+    for (auto& tn : timedNoteOffs_) tn.active = false;
+    uiKeys_.fill(false);
+    midiKeys_.fill(false);
+    board_.reset(!coldReset);
+    syncPanelFromParametersLocked();
+    if (board_.romLoaded) {
+        board_.runMs(1100.0);
+        if (coldReset) {
+            board_.setButton(qs61::ButtonId::NUM_0, true);
+            board_.runMs(70.0);
+            board_.setButton(qs61::ButtonId::NUM_0, false);
+            board_.runMs(120.0);
+        }
+    }
+    publishUiSnapshotLocked();
 }
 
 void AlesisQs61Processor::allNotesOff() {
@@ -1307,14 +1348,12 @@ AlesisQs61Processor::UiSnapshot AlesisQs61Processor::getUiSnapshot(bool includeD
 void AlesisQs61Processor::applyExtendedSettings(const suite::ExtendedSettings& next) {
     extSettings_ = next;
     rtSettingsBuf_.publish(extSettings_.rt);
-    safetyLimiter_.setMasterVolumeDb(extSettings_.rt.masterVolumeDb);
-    safetyLimiter_.setMode(static_cast<suite::SafetyLimiter::Mode>(extSettings_.rt.limiterMode));
-    safetyLimiter_.setCeilingDb(extSettings_.rt.limiterCeilingDb);
-    setLatencySamples(safetyLimiter_.latencySamples());
+    updateLatencyOnMessageThread();
     lastSession_.markDirty();
 }
 
 suite::HardwareRomInfo AlesisQs61Processor::buildHardwareRomInfo() const {
+    std::lock_guard<std::mutex> lock(boardMutex_);
     suite::HardwareRomInfo info;
     info.isHardwareEmulator = true;
     info.expectedFiles = "Alesis_QS6.1_v1.01_1C56.bin (512 KB) + optional 16 MB Sound ROM / QCard";
@@ -1416,7 +1455,7 @@ bool AlesisQs61Processor::loadPatchRecord(const suite::PatchRecord& rec) {
         }
         juce::MemoryBlock mb;
         if (rec.sourceFile.loadFileAsData(mb) && mb.getSize() > 0) {
-            applyPatchStateBlock(mb);
+            applyPatchStateBlock(mb, true);
             patchManager_.recordRecent(rec.uri);
             patchDirty_.store(false, std::memory_order_relaxed);
             return true;
@@ -1455,12 +1494,26 @@ juce::MemoryBlock AlesisQs61Processor::capturePatchStateBlock() {
     return mb;
 }
 
-void AlesisQs61Processor::applyPatchStateBlock(const juce::MemoryBlock& mb) {
+void AlesisQs61Processor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked) {
     if (mb.getSize() == 0) return;
     if (auto root = getXmlFromBinary(mb.getData(), static_cast<int>(mb.getSize()))) {
+        std::vector<std::pair<juce::String, float>> lockedVals;
+        if (preserveLocked) {
+            for (auto* p : getParameters()) {
+                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
+                    const auto id = ranged->getParameterID();
+                    if (midiCc_.isLocked(id) || (extSettings_.rt.lockMasterSection && id == "master_vol"))
+                        lockedVals.emplace_back(id, ranged->getValue());
+                }
+            }
+        }
         if (auto* px = root->getChildByName(apvts_.state.getType())) {
             restoringState_.store(true, std::memory_order_relaxed);
             apvts_.replaceState(juce::ValueTree::fromXml(*px));
+            for (const auto& [id, normVal] : lockedVals) {
+                if (auto* p = apvts_.getParameter(id))
+                    p->setValueNotifyingHost(normVal);
+            }
             restoringState_.store(false, std::memory_order_relaxed);
         }
         const int prog = root->getIntAttribute("program", currentProgram_.load(std::memory_order_relaxed));
@@ -1471,11 +1524,13 @@ void AlesisQs61Processor::applyPatchStateBlock(const juce::MemoryBlock& mb) {
     }
 }
 
-bool AlesisQs61Processor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId) {
+bool AlesisQs61Processor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId, const juce::String& category) {
     juce::File folder = userBanksRoot_.getChildFile("User");
+    juce::String actualBankId = "user_default";
     for (const auto& b : patchManager_.banks()) {
         if (b.id == bankId && b.kind == suite::BankKind::User && b.folderPath.getFullPathName().isNotEmpty()) {
             folder = b.folderPath;
+            actualBankId = b.id;
             break;
         }
     }
@@ -1487,6 +1542,12 @@ bool AlesisQs61Processor::saveCurrentPatchToUserBank(const juce::String& name, c
     lastSavedBlock_ = mb;
     patchDirty_.store(false, std::memory_order_relaxed);
     rebuildPatchManagerBanks();
+    if (category.isNotEmpty()) {
+        const juce::String uri = actualBankId + "::" + safe;
+        auto meta = patchManager_.metadataFor(uri);
+        meta.customCategory = category;
+        patchManager_.setMetadata(uri, meta);
+    }
     lastSession_.markDirty();
     return true;
 }
@@ -1499,11 +1560,11 @@ bool AlesisQs61Processor::revertToSavedPatch() {
 }
 
 void AlesisQs61Processor::initPatch() {
-    uiSetSlider(0, 0.0f);
-    uiSetSlider(1, 0.0f);
-    uiSetSlider(2, 0.0f);
-    uiSetSlider(3, 0.5f);
-    uiSetFxMix(1.0f);
+    if (!midiCc_.isLocked("ctrl_a")) uiSetSlider(0, 0.0f);
+    if (!midiCc_.isLocked("ctrl_b")) uiSetSlider(1, 0.0f);
+    if (!midiCc_.isLocked("ctrl_c")) uiSetSlider(2, 0.0f);
+    if (!midiCc_.isLocked("ctrl_d")) uiSetSlider(3, 0.5f);
+    if (!midiCc_.isLocked("fx_mix")) uiSetFxMix(1.0f);
     setCurrentProgram(0);
     pushUndoSnapshot("Init");
     lastSession_.markDirty();
@@ -1525,7 +1586,7 @@ void AlesisQs61Processor::copyPatchToClipboard() {
 
 bool AlesisQs61Processor::pastePatchFromClipboard() {
     if (clipboardBlock_.getSize() == 0) return false;
-    applyPatchStateBlock(clipboardBlock_);
+    applyPatchStateBlock(clipboardBlock_, true);
     pushUndoSnapshot("Paste");
     lastSession_.markDirty();
     return true;
@@ -1545,7 +1606,7 @@ bool AlesisQs61Processor::importPatchFile(const juce::File& file) {
     if (ext == ".qs61patch" || ext == ".xml") {
         juce::MemoryBlock mb;
         if (file.loadFileAsData(mb) && mb.getSize() > 0) {
-            applyPatchStateBlock(mb);
+            applyPatchStateBlock(mb, true);
             return true;
         }
         return false;
@@ -1692,8 +1753,19 @@ juce::File AlesisQs61Processor::renderPreviewWav() {
             board_.keyUp(64, 64);
             board_.keyUp(67, 64);
             board_.renderAudio48k(buf.getWritePointer(0) + kRate, buf.getWritePointer(1) + kRate, kRate);
+        } else {
+            static constexpr double kFreqs[4] = { 261.63, 329.63, 392.00, 493.88 };
+            for (int i = 0; i < kTotal; ++i) {
+                const double t = static_cast<double>(i) / static_cast<double>(kRate);
+                const double env = std::exp(-t * 1.8) * (1.0 - std::exp(-t * 120.0));
+                double s = 0.0;
+                for (double f : kFreqs) s += 0.16 * std::sin(6.283185307179586 * f * t);
+                buf.setSample(0, i, static_cast<float>(s * env));
+                buf.setSample(1, i, static_cast<float>(s * env));
+            }
         }
     }
+    if (dst.existsAsFile()) dst.deleteFile();
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::OutputStream> os = dst.createOutputStream();
     if (!os) return {};

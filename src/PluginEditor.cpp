@@ -105,7 +105,7 @@ AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
             applyAspectAndSize(computeFittedWidth(this, qs61ui::Qs61Panel::kLogicalW, totalH, qs61ui::Qs61Panel::kLogicalW));
             return;
         }
-        applyAspectAndSize(juce::roundToInt(qs61ui::Qs61Panel::kLogicalW * std::clamp(factor, 0.55f, 1.50f)));
+        applyAspectAndSize(juce::roundToInt(qs61ui::Qs61Panel::kLogicalW * std::clamp(factor, 0.50f, 2.00f)));
     };
     cb.onOpenSettings = [this] { toggleExtendedSettingsOverlay(); };
 
@@ -208,8 +208,8 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     suite::PatchBrowserComponent::Callbacks cb;
     cb.onLoadPatch = [this](const suite::PatchRecord& r) { processor_.loadPatchRecord(r); };
     cb.onAutoAudition = [this] { processor_.uiAuditionChord(); };
-    cb.onSavePatch = [this](const juce::String& n, const juce::String&) {
-        processor_.saveCurrentPatchToUserBank(n, "user_default");
+    cb.onSavePatch = [this](const juce::String& n, const juce::String& cat) {
+        processor_.saveCurrentPatchToUserBank(n, "user_default", cat);
     };
     cb.onSavePatchAs = cb.onSavePatch;
     cb.onRevertPatch = [this] { processor_.revertToSavedPatch(); };
@@ -255,6 +255,21 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) { processor_.renameUserPatchBank(id, n); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onDuplicateUserBank = [this](const juce::String& id) { processor_.duplicateUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onDeleteUserBank = [this](const juce::String& id) { processor_.deleteUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
+    cb.onLoadCartridge = [this](const juce::String&) {
+        fileChooser_ = std::make_unique<juce::FileChooser>(
+            "Load Alesis QCard Expansion ROM (.bin / .rom / .img / .zip)",
+            juce::File::getSpecialLocation(juce::File::userHomeDirectory),
+            "*.bin;*.rom;*.img;*.zip");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile()) {
+                                          processor_.loadQCardFile(f);
+                                          processor_.rebuildPatchManagerBanks();
+                                          if (patchBrowser_) patchBrowser_->reload();
+                                      }
+                                  });
+    };
     cb.onClose = [this] { patchBrowser_.reset(); repaint(); };
 
     patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
