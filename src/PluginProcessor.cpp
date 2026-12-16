@@ -958,6 +958,18 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
 
     {
         auto suppress = lastSession_.suppressMarkingDirty();
+        const bool prevLock = extSettings_.rt.lockMasterSection;
+        const float prevDb = extSettings_.rt.masterVolumeDb;
+        const int prevLim = extSettings_.rt.limiterMode;
+        const float prevCeil = extSettings_.rt.limiterCeilingDb;
+        float prevMasterVolNorm = 0.0f;
+        bool hasPrevMasterVol = false;
+        if (prevLock) {
+            if (auto* p = apvts_.getParameter("master_vol")) {
+                prevMasterVolNorm = p->getValue();
+                hasPrevMasterVol = true;
+            }
+        }
 
         // 1. Check v2 XML state first
         if (auto xml = getXmlFromBinary(data, sizeInBytes)) {
@@ -972,19 +984,21 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
                 if (auto paramsTree = root.getChildWithName(apvts_.state.getType()); paramsTree.isValid()) {
                     restoringState_.store(true, std::memory_order_relaxed);
                     apvts_.replaceState(paramsTree.createCopy());
+                    if (prevLock && hasPrevMasterVol) {
+                        if (auto* p = apvts_.getParameter("master_vol"))
+                            p->setValueNotifyingHost(prevMasterVolNorm);
+                    }
                     restoringState_.store(false, std::memory_order_relaxed);
                 }
                 midiCc_.restoreState(root);
                 if (auto extTree = root.getChildWithName("OpenAMExtendedSettings"); extTree.isValid()) {
                     if (auto extXml = extTree.createXml()) {
-                        const auto prevLock = extSettings_.rt.lockMasterSection;
-                        const auto prevDb = extSettings_.rt.masterVolumeDb;
-                        const auto prevLim = extSettings_.rt.limiterMode;
                         extSettings_.fromXml(extXml.get());
                         if (prevLock) {
                             extSettings_.rt.lockMasterSection = true;
                             extSettings_.rt.masterVolumeDb = prevDb;
                             extSettings_.rt.limiterMode = prevLim;
+                            extSettings_.rt.limiterCeilingDb = prevCeil;
                         }
                         rtSettingsBuf_.publish(extSettings_.rt);
                         updateLatencyOnMessageThread();
@@ -1066,6 +1080,10 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
                 if (xml->hasTagName(apvts_.state.getType())) {
                     restoringState_.store(true, std::memory_order_relaxed);
                     apvts_.replaceState(juce::ValueTree::fromXml(*xml));
+                    if (prevLock && hasPrevMasterVol) {
+                        if (auto* p = apvts_.getParameter("master_vol"))
+                            p->setValueNotifyingHost(prevMasterVolNorm);
+                    }
                     restoringState_.store(false, std::memory_order_relaxed);
                 }
             }
