@@ -393,6 +393,23 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
         check(std::fabs(proc96.apvts().getRawParameterValue("ctrl_b")->load() - 0.73f) < 0.02f,
               "Regression: initPatch respects locked ctrl_b parameter");
 
+        // lockMasterSection preservation across setStateInformation()
+        auto sLock = proc2.getExtendedSettings();
+        sLock.rt.lockMasterSection = true;
+        sLock.rt.masterVolumeDb = -6.0f;
+        sLock.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::SoftClip);
+        sLock.rt.limiterCeilingDb = -1.5f;
+        proc2.applyExtendedSettings(sLock);
+        proc2.uiSetMasterVolume(0.42f);
+        proc2.setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+        const auto afterLock = proc2.getExtendedSettings();
+        check(afterLock.rt.lockMasterSection
+                  && std::fabs(afterLock.rt.masterVolumeDb - (-6.0f)) < 0.05f
+                  && afterLock.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::SoftClip)
+                  && std::fabs(afterLock.rt.limiterCeilingDb - (-1.5f)) < 0.05f
+                  && std::fabs(proc2.apvts().getRawParameterValue("master_vol")->load() - 0.42f) < 0.02f,
+              "Regression: lockMasterSection preserves master volume, limiter, ceiling, and APVTS master_vol across setStateInformation()");
+
         // LastSessionState flush & recall across instances
         const auto tmpSess = juce::File::getSpecialLocation(juce::File::tempDirectory)
             .getChildFile("qs61_sess_" + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64()) + ".bin");
