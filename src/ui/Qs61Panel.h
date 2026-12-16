@@ -21,6 +21,7 @@ class Qs61Panel : public juce::Component,
                   private juce::Timer {
 public:
     static constexpr int kLogicalW = 1440;
+    static constexpr int kNoKbCompactH = 386;
     static constexpr int kCompactH = 600;
     static constexpr int kExpandedH = 850;
 
@@ -28,9 +29,18 @@ public:
     ~Qs61Panel() override;
 
     std::function<void(bool)> onInspectorToggled;
+    std::function<void(const juce::String&, const juce::String&, int, bool, bool, const juce::String&)> onHoverInfo;
 
     void setInspectorVisible(bool visible);
     bool isInspectorVisible() const { return inspectorVisible_; }
+    void setKeyboardVisible(bool visible) { keyboardVisible_ = visible; repaint(); }
+    bool isKeyboardVisible() const noexcept { return keyboardVisible_; }
+    int currentLogicalH() const noexcept {
+        const int base = keyboardVisible_ ? kCompactH : kNoKbCompactH;
+        return inspectorVisible_ ? (base + (kExpandedH - kCompactH)) : base;
+    }
+    void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
+    void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
     void refreshSnapshot();
     void setPreviewSnapshot(const AlesisQs61Processor::UiSnapshot& snap);
 
@@ -41,6 +51,7 @@ public:
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
     void mouseDoubleClick(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
 
@@ -108,6 +119,7 @@ private:
     AlesisQs61Processor& proc_;
     AlesisQs61Processor::UiSnapshot snap_;
     bool inspectorVisible_ = false;
+    bool keyboardVisible_ = true;
     bool isDragHover_ = false;
     bool previewOverride_ = false;
 
@@ -131,7 +143,7 @@ private:
     std::vector<KeyGeo> whiteKeys_;
     std::vector<KeyGeo> blackKeys_;
 
-    enum class DragMode { None, HwButton, Fader, PitchWheel, ModWheel, Key };
+    enum class DragMode { None, HwButton, Fader, PitchWheel, ModWheel, FxMixBar, Key };
     DragMode dragMode_ = DragMode::None;
     int activeHwBtnIdx_ = -1;
     int activeFaderIdx_ = -1;
@@ -139,7 +151,17 @@ private:
     int hoverHwBtnIdx_ = -1;
     int hoverUtilBtnIdx_ = -1;
     bool hoverSustain_ = false;
+    bool qwertyEnabled_ = false;
+    bool scrollWheelEnabled_ = true;
+    float dragLastY_ = 0.0f;
+    float dragLastNorm_ = 0.0f;
+    juce::RangedAudioParameter* activeGestureParam_ = nullptr;
+    juce::Rectangle<float> inspectorFxMixRect_;
     std::array<bool, 128> qwertyKeysDown_{};
+
+    void beginGestureFor(const char* paramId);
+    void endGesture();
+    void showParamContextMenu(const char* paramId, const juce::String& label, float defaultVal);
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
 

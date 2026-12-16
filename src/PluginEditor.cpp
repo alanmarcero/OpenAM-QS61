@@ -1,37 +1,443 @@
 #include "PluginEditor.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+
+namespace {
+
+int mapQwertyToMidiNote(int keyCode) {
+    switch (std::toupper(keyCode)) {
+        case 'Z': return 48; case 'S': return 49; case 'X': return 50; case 'D': return 51;
+        case 'C': return 52; case 'V': return 53; case 'G': return 54; case 'B': return 55;
+        case 'H': return 56; case 'N': return 57; case 'J': return 58; case 'M': return 59;
+        case ',': return 60;
+        case 'Q': return 60; case '2': return 61; case 'W': return 62; case '3': return 63;
+        case 'E': return 64; case 'R': return 65; case '5': return 66; case 'T': return 67;
+        case '6': return 68; case 'Y': return 69; case '7': return 70; case 'U': return 71;
+        case 'I': return 72; case '9': return 73; case 'O': return 74; case '0': return 75;
+        case 'P': return 76;
+        default:  return -1;
+    }
+}
+
+int computeFittedWidth(const juce::Component* comp, int logicalW, int logicalH, int preferredWidth) {
+    const auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto* disp = (comp != nullptr && comp->isShowing())
+        ? displays.getDisplayForRect(comp->getScreenBounds())
+        : displays.getPrimaryDisplay();
+    if (disp == nullptr) disp = displays.getPrimaryDisplay();
+    if (disp != nullptr) {
+        const auto area = disp->userArea;
+        if (area.getWidth() > 0 && area.getHeight() > 0) {
+            const double maxW = std::max(960.0, double(area.getWidth()) - 64.0);
+            const double maxH = std::max(420.0, double(area.getHeight()) - 72.0);
+            const double fitScale = std::min({ 1.0, maxW / double(logicalW), maxH / double(logicalH) });
+            const int maxFittedW = std::clamp(int(std::lround(double(logicalW) * fitScale)), 960, logicalW);
+            return std::min(preferredWidth, maxFittedW);
+        }
+    }
+    return preferredWidth;
+}
+
+} // namespace
+
 AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
     : AudioProcessorEditor(&proc), processor_(proc), panel_(proc) {
+    setTitle("OpenAM-QS61");
+    setDescription("Hardware-Level Alesis QS6.1 64-Voice Synthesizer Emulator");
+    setWantsKeyboardFocus(false);
+
     addAndMakeVisible(panel_);
+    addAndMakeVisible(hoverBar_);
+
     panel_.onInspectorToggled = [this](bool visible) {
         setInspectorVisible(visible);
     };
+    panel_.onHoverInfo = [this](const juce::String& n, const juce::String& v, int cc, bool lck, bool lrn, const juce::String& d) {
+        if (n.isEmpty()) hoverBar_.clearInfo();
+        else             hoverBar_.setInfo(n, v, cc, lck, lrn, d);
+    };
+
+    suite::SuiteToolbar::Callbacks cb;
+    cb.onPrevPatch = [this] {
+        const int cur = processor_.getCurrentProgram();
+        processor_.setCurrentProgram((cur + 127) % 128);
+    };
+    cb.onNextPatch = [this] {
+        const int cur = processor_.getCurrentProgram();
+        processor_.setCurrentProgram((cur + 1) % 128);
+    };
+    cb.onOpenBrowser = [this] { togglePatchBrowserOverlay(); };
+    cb.onUndo = [this] { processor_.performUndo(); };
+    cb.onRedo = [this] { processor_.performRedo(); };
+    cb.onSelectAb = [this](int slot) { processor_.selectAbSlot(slot); };
+    cb.onCopyAb = [this] { processor_.copyActiveAbSlot(); };
+    cb.onPanic = [this] {
+        releaseAllQwertyNotes();
+        processor_.allNotesOff();
+    };
+    cb.onMasterVolumeChanged = [this](float db) {
+        auto s = processor_.getExtendedSettings();
+        s.rt.masterVolumeDb = db;
+        processor_.applyExtendedSettings(s);
+    };
+    cb.onLimiterModeChanged = [this](int mode) {
+        auto s = processor_.getExtendedSettings();
+        s.rt.limiterMode = mode;
+        processor_.applyExtendedSettings(s);
+    };
+    cb.onMasterLockToggled = [this](bool locked) {
+        auto s = processor_.getExtendedSettings();
+        s.rt.lockMasterSection = locked;
+        processor_.applyExtendedSettings(s);
+    };
+    cb.onRenderWav = [this]() -> juce::File { return processor_.renderPreviewWav(); };
+    cb.onToggleKeyboard = [this] {
+        auto s = processor_.getExtendedSettings();
+        s.keyboardVisible = !keyboardVisible_;
+        processor_.applyExtendedSettings(s);
+        setKeyboardVisible(s.keyboardVisible);
+    };
+    cb.onZoomSelected = [this](float factor) {
+        const int totalH = panel_.currentLogicalH() + kToolbarH + (showHoverBar_ ? kHoverH : 0);
+        if (factor <= 0.0f) {
+            applyAspectAndSize(computeFittedWidth(this, qs61ui::Qs61Panel::kLogicalW, totalH, qs61ui::Qs61Panel::kLogicalW));
+            return;
+        }
+        applyAspectAndSize(juce::roundToInt(qs61ui::Qs61Panel::kLogicalW * std::clamp(factor, 0.55f, 1.50f)));
+    };
+    cb.onOpenSettings = [this] { toggleExtendedSettingsOverlay(); };
+
+    suiteToolbar_ = std::make_unique<suite::SuiteToolbar>(std::move(cb), false, false, true);
+    addAndMakeVisible(*suiteToolbar_);
+
+    const auto& initSettings = processor_.getExtendedSettings();
+    keyboardVisible_ = initSettings.keyboardVisible;
+    panel_.setKeyboardVisible(keyboardVisible_);
+    applyUiPreferences(initSettings);
 
     setResizable(true, true);
-    getConstrainer()->setFixedAspectRatio(
-        static_cast<double>(qs61ui::Qs61Panel::kLogicalW) /
-        static_cast<double>(qs61ui::Qs61Panel::kCompactH));
-    setResizeLimits(960, 400, 2160, 1275);
-    setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
+    const int totalH = panel_.currentLogicalH() + kToolbarH + (showHoverBar_ ? kHoverH : 0);
+    const int sw = processor_.savedEditorWidth();
+    const int initW = (sw >= 960) ? sw : computeFittedWidth(this, qs61ui::Qs61Panel::kLogicalW, totalH, qs61ui::Qs61Panel::kLogicalW);
+    applyAspectAndSize(initW);
+
+    startTimerHz(20);
 }
 
-AlesisQs61Editor::~AlesisQs61Editor() = default;
+AlesisQs61Editor::~AlesisQs61Editor() {
+    stopTimer();
+    releaseAllQwertyNotes();
+    fileChooser_.reset();
+    patchBrowser_.reset();
+    settingsDialog_.reset();
+    suiteToolbar_.reset();
+}
+
+void AlesisQs61Editor::applyUiPreferences(const suite::ExtendedSettings& s) {
+    uiTheme_ = s.theme;
+    qwertyEnabled_ = (processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone) || s.qwertyCaptureEnabled;
+    showHoverBar_ = s.hoverBarEnabled;
+    setWantsKeyboardFocus(qwertyEnabled_);
+    panel_.setQwertyEnabled(qwertyEnabled_);
+    panel_.setScrollWheelEnabled(s.scrollWheelEnabled);
+    tooltipWindow_.setMillisecondsBeforeTipAppears(s.tooltipsEnabled ? 550 : 1000000);
+    hoverBar_.setVisible(showHoverBar_);
+    const auto th = suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF9BE665));
+    if (suiteToolbar_) {
+        suiteToolbar_->setTheme(th);
+        suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
+    }
+    hoverBar_.setTheme(th);
+    if (patchBrowser_) patchBrowser_->setTheme(th);
+    if (settingsDialog_) settingsDialog_->setTheme(th);
+    resized();
+    repaint();
+}
+
+void AlesisQs61Editor::applyAspectAndSize(int preferredWidth) {
+    const int logW = qs61ui::Qs61Panel::kLogicalW;
+    const int logH = panel_.currentLogicalH() + kToolbarH + (showHoverBar_ ? kHoverH : 0);
+    const double ratio = static_cast<double>(logW) / static_cast<double>(logH);
+    const int minW = 960;
+    const int minH = static_cast<int>(std::lround(static_cast<double>(minW) / ratio));
+    const int maxW = 2160;
+    const int maxH = static_cast<int>(std::lround(static_cast<double>(maxW) / ratio));
+
+    if (auto* constrainer = getConstrainer()) {
+        constrainer->setFixedAspectRatio(ratio);
+    }
+    setResizeLimits(minW, minH, maxW, maxH);
+
+    const int w = std::clamp(preferredWidth, minW, maxW);
+    const int h = static_cast<int>(std::lround(static_cast<double>(w) / ratio));
+    setSize(w, h);
+}
 
 void AlesisQs61Editor::setInspectorVisible(bool visible) {
     inspectorVisible_ = visible;
     panel_.setInspectorVisible(visible);
-    const int logicalH = visible ? qs61ui::Qs61Panel::kExpandedH : qs61ui::Qs61Panel::kCompactH;
-    const double ratio = static_cast<double>(qs61ui::Qs61Panel::kLogicalW) / static_cast<double>(logicalH);
-    getConstrainer()->setFixedAspectRatio(ratio);
-    const int curW = std::max(960, getWidth());
-    const int newH = static_cast<int>(std::lround(static_cast<double>(curW) / ratio));
-    setSize(curW, newH);
+    const int curW = (getWidth() >= 960) ? getWidth() : qs61ui::Qs61Panel::kLogicalW;
+    applyAspectAndSize(curW);
+}
+
+void AlesisQs61Editor::setKeyboardVisible(bool visible) {
+    keyboardVisible_ = visible;
+    panel_.setKeyboardVisible(visible);
+    if (suiteToolbar_) suiteToolbar_->setKeyboardVisibleState(visible);
+    const int curW = (getWidth() >= 960) ? getWidth() : qs61ui::Qs61Panel::kLogicalW;
+    applyAspectAndSize(curW);
+}
+
+void AlesisQs61Editor::setBrowserOverlayVisible(bool show) {
+    if (show && !patchBrowser_) { togglePatchBrowserOverlay(); return; }
+    if (!show && patchBrowser_) { patchBrowser_.reset(); repaint(); }
+}
+
+void AlesisQs61Editor::setSettingsOverlayVisible(bool show) {
+    if (show && !settingsDialog_) { toggleExtendedSettingsOverlay(); return; }
+    if (!show && settingsDialog_) { settingsDialog_.reset(); repaint(); }
+}
+
+void AlesisQs61Editor::togglePatchBrowserOverlay() {
+    if (patchBrowser_) { patchBrowser_.reset(); repaint(); return; }
+    settingsDialog_.reset();
+    processor_.rebuildPatchManagerBanks();
+
+    suite::PatchBrowserComponent::Callbacks cb;
+    cb.onLoadPatch = [this](const suite::PatchRecord& r) { processor_.loadPatchRecord(r); };
+    cb.onAutoAudition = [this] { processor_.uiAuditionChord(); };
+    cb.onSavePatch = [this](const juce::String& n, const juce::String&) {
+        processor_.saveCurrentPatchToUserBank(n, "user_default");
+    };
+    cb.onSavePatchAs = cb.onSavePatch;
+    cb.onRevertPatch = [this] { processor_.revertToSavedPatch(); };
+    cb.onInitPatch = [this] { processor_.initPatch(); };
+    cb.onMutatePatch = [this](float amt) { processor_.mutateCurrentPatch(amt); };
+    cb.onCopyPatch = [this] { processor_.copyPatchToClipboard(); };
+    cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); };
+    cb.onImportFiles = [this] {
+        fileChooser_ = std::make_unique<juce::FileChooser>(
+            "Import Alesis QS6.1 Patches / SysEx / QCard / ROM",
+            juce::File::getSpecialLocation(juce::File::userHomeDirectory),
+            "*.syx;*.qs61patch;*.bin;*.rom;*.img;*.zip");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems,
+                                  [this](const juce::FileChooser& fc) {
+                                      for (const auto& f : fc.getResults()) processor_.importPatchFile(f);
+                                      processor_.rebuildPatchManagerBanks();
+                                      if (patchBrowser_) patchBrowser_->reload();
+                                  });
+    };
+    cb.onExportSyx = [this] {
+        fileChooser_ = std::make_unique<juce::FileChooser>(
+            "Export Alesis QS6.1 User Program SysEx (.syx)",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("qs61_program.syx"),
+            "*.syx");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f != juce::File()) processor_.exportProgramSysex(f);
+                                  });
+    };
+    cb.onExportZip = [this] {
+        fileChooser_ = std::make_unique<juce::FileChooser>(
+            "Export Alesis QS6.1 Patch Pack (.zip)",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-QS61-Pack.zip"),
+            "*.zip");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f != juce::File()) processor_.exportPatchPackZip(f);
+                                  });
+    };
+    cb.onCreateUserBank = [this](const juce::String& n) { processor_.createUserPatchBank(n); if (patchBrowser_) patchBrowser_->reload(); };
+    cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) { processor_.renameUserPatchBank(id, n); if (patchBrowser_) patchBrowser_->reload(); };
+    cb.onDuplicateUserBank = [this](const juce::String& id) { processor_.duplicateUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
+    cb.onDeleteUserBank = [this](const juce::String& id) { processor_.deleteUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
+    cb.onClose = [this] { patchBrowser_.reset(); repaint(); };
+
+    patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
+    patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF9BE665)));
+    addAndMakeVisible(*patchBrowser_);
+    resized();
+}
+
+void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
+    if (settingsDialog_) { settingsDialog_.reset(); repaint(); return; }
+    patchBrowser_.reset();
+
+    suite::ExtendedSettingsDialog::Callbacks cb;
+    cb.onSettingsChanged = [this](const suite::ExtendedSettings& next) {
+        const bool kbChanged = (next.keyboardVisible != keyboardVisible_);
+        processor_.applyExtendedSettings(next);
+        if (kbChanged) {
+            setKeyboardVisible(next.keyboardVisible);
+        }
+        applyUiPreferences(next);
+    };
+    cb.onSaveDefaults = [this]() { processor_.getExtendedSettings().saveDefaults("OpenAM-QS61"); };
+    cb.onClose = [this] { settingsDialog_.reset(); repaint(); };
+
+    auto romInfo = processor_.buildHardwareRomInfo();
+    romInfo.onBrowseRom = [this] {
+        fileChooser_ = std::make_unique<juce::FileChooser>(
+            "Select Alesis QS6.1 Firmware EPROM / 16 MB Sound ROM / QCard (.bin / .rom / .zip)",
+            juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.bin;*.rom;*.img;*.zip");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile()) processor_.importPatchFile(f);
+                                  });
+    };
+    romInfo.onBackupNvram = [this] {
+        fileChooser_ = std::make_unique<juce::FileChooser>(
+            "Save QS6.1 128 KB SRAM Backup",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("qs61_sram.bin"), "*.bin");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f != juce::File()) processor_.exportNvramBackup(f);
+                                  });
+    };
+    romInfo.onRestoreNvram = [this] {
+        fileChooser_ = std::make_unique<juce::FileChooser>(
+            "Restore QS6.1 128 KB SRAM Backup",
+            juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.bin");
+        fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this](const juce::FileChooser& fc) {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile()) processor_.importNvramBackup(f);
+                                  });
+    };
+
+    settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
+        processor_.getExtendedSettings(), &processor_.midiCc(), &processor_.mtsClient(), romInfo, std::move(cb), "OpenAM-QS61");
+    settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF9BE665)));
+    addAndMakeVisible(*settingsDialog_);
+    resized();
+}
+
+void AlesisQs61Editor::timerCallback() {
+    if (!suiteToolbar_) return;
+    const auto s = processor_.getUiSnapshot(false);
+    juce::String patchTitle = processor_.getProgramName(s.currentProgram);
+    if (s.hw.romLoaded && !s.hw.lcd.lines[0].empty()) {
+        const auto trimmed = juce::String(s.hw.lcd.lines[0]).trim();
+        if (trimmed.isNotEmpty()) {
+            patchTitle = juce::String(s.currentProgram).paddedLeft('0', 3) + " - " + trimmed;
+        }
+    }
+    suiteToolbar_->setPatchDisplay(patchTitle, processor_.isPatchDirty());
+    suiteToolbar_->setUndoState(processor_.canUndo(), processor_.canRedo());
+    suiteToolbar_->setAbState(processor_.abActiveSlot());
+    const auto& ext = processor_.getExtendedSettings();
+    suiteToolbar_->setMasterState(ext.rt.masterVolumeDb, ext.rt.limiterMode, ext.rt.lockMasterSection);
+    suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
+    suiteToolbar_->updateTelemetry(s.peakL, s.peakR, s.limiterGrDb, s.clipped, s.hw.sg.activeCount, s.cpuLoadPct);
 }
 
 void AlesisQs61Editor::paint(juce::Graphics& g) {
-    g.fillAll(juce::Colour(qs61ui::HardwarePalette::kOuterBg));
+    g.fillAll(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF9BE665)).bg);
+}
+
+void AlesisQs61Editor::paintOverChildren(juce::Graphics& g) {
+    if (!dragHover_) return;
+    const auto b = getLocalBounds().toFloat().reduced(8.0f);
+    g.setColour(juce::Colour(0xCC0A1109));
+    g.fillRoundedRectangle(b, 10.0f);
+    g.setColour(juce::Colour(0xFF9BE665));
+    g.drawRoundedRectangle(b, 10.0f, 2.5f);
+    g.setFont(juce::Font(juce::FontOptions(22.0f).withStyle("Bold")));
+    g.setColour(juce::Colours::white);
+    g.drawText("DROP ALESIS QS6.1 ROM / SROM / QCARD (.BIN / .ZIP) OR SYSEX (.SYX)",
+               b.toNearestInt(), juce::Justification::centred);
 }
 
 void AlesisQs61Editor::resized() {
-    panel_.setBounds(getLocalBounds());
+    if (getWidth() >= 960 && getHeight() >= 360) {
+        processor_.setSavedEditorSize(getWidth(), getHeight());
+    }
+    auto area = getLocalBounds();
+    if (suiteToolbar_) suiteToolbar_->setBounds(area.removeFromTop(kToolbarH));
+    if (showHoverBar_) hoverBar_.setBounds(area.removeFromBottom(kHoverH));
+    else               hoverBar_.setBounds(0, 0, 0, 0);
+    panel_.setBounds(area);
+
+    auto overlayArea = getLocalBounds().withTrimmedTop(kToolbarH);
+    if (patchBrowser_) patchBrowser_->setBounds(overlayArea);
+    if (settingsDialog_) settingsDialog_->setBounds(overlayArea);
+}
+
+bool AlesisQs61Editor::isInterestedInFileDrag(const juce::StringArray& files) {
+    for (const auto& f : files) {
+        const auto ext = juce::File(f).getFileExtension().toLowerCase();
+        if (ext == ".bin" || ext == ".rom" || ext == ".img" || ext == ".zip" || ext == ".syx" || ext == ".qs61patch") {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AlesisQs61Editor::filesDropped(const juce::StringArray& files, int, int) {
+    dragHover_ = false;
+    for (const auto& f : files) {
+        processor_.importPatchFile(juce::File(f));
+    }
+    panel_.refreshSnapshot();
+    repaint();
+}
+
+void AlesisQs61Editor::releaseAllQwertyNotes() {
+    for (size_t note = 0; note < qwertyDown_.size(); ++note) {
+        if (qwertyDown_[note]) {
+            qwertyDown_[note] = false;
+            processor_.uiSetKey(static_cast<int>(note), false);
+        }
+    }
+}
+
+void AlesisQs61Editor::focusLost(FocusChangeType /*cause*/) {
+    releaseAllQwertyNotes();
+}
+
+bool AlesisQs61Editor::keyPressed(const juce::KeyPress& key) {
+    if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
+        if (key.getModifiers().isShiftDown()) processor_.performRedo();
+        else                                  processor_.performUndo();
+        return true;
+    }
+    if (key == juce::KeyPress::escapeKey) {
+        releaseAllQwertyNotes();
+        processor_.allNotesOff();
+        return true;
+    }
+    if (!qwertyEnabled_) return false;
+    const int note = mapQwertyToMidiNote(key.getKeyCode());
+    if (note >= 0 && !qwertyDown_[static_cast<size_t>(note)]) {
+        qwertyDown_[static_cast<size_t>(note)] = true;
+        processor_.uiSetKey(note, true, 105);
+        return true;
+    }
+    return false;
+}
+
+bool AlesisQs61Editor::keyStateChanged(bool /*isKeyDown*/) {
+    if (!qwertyEnabled_) return false;
+    static constexpr int kKeys[] = {
+        'Z','S','X','D','C','V','G','B','H','N','J','M',',',
+        'Q','2','W','3','E','R','5','T','6','Y','7','U','I','9','O','0','P'
+    };
+    bool handled = false;
+    for (int k : kKeys) {
+        const int note = mapQwertyToMidiNote(k);
+        if (note < 0) continue;
+        const bool down = juce::KeyPress::isKeyCurrentlyDown(k);
+        if (qwertyDown_[static_cast<size_t>(note)] && !down) {
+            qwertyDown_[static_cast<size_t>(note)] = false;
+            processor_.uiSetKey(note, false);
+            handled = true;
+        }
+    }
+    return handled;
 }

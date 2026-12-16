@@ -156,13 +156,15 @@ int renderShowcaseScreenshots(AlesisQs61Processor& proc) {
         { 0, 0, 0, 0 }, { 0.0f, 0.0f, 0.0f, 0.5f }, 0.0f, true);
 
     ed->setInspectorVisible(false);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
+    ed->setKeyboardVisible(true);
+    const int chromeH = AlesisQs61Editor::kToolbarH + AlesisQs61Editor::kHoverH;
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().setPreviewSnapshot(heroSnap);
     const bool ok1 = saveComponentPng(*ed, "docs/screenshots/front-panel-hero.png");
     const bool okPrev = saveComponentPng(*ed, "docs/screenshots/preview.png");
 
     ed->setInspectorVisible(true);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kExpandedH);
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kExpandedH + chromeH);
     ed->panel().setPreviewSnapshot(heroSnap);
     const bool ok2 = saveComponentPng(*ed, "docs/screenshots/emulator-overview.png");
 
@@ -173,7 +175,7 @@ int renderShowcaseScreenshots(AlesisQs61Processor& proc) {
     ctrlSnap.hw.sg.peakL = 0.56f;
     ctrlSnap.hw.sg.peakR = 0.52f;
     ed->setInspectorVisible(false);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().setPreviewSnapshot(ctrlSnap);
     const bool ok3 = saveComponentPng(*ed, "docs/screenshots/controllers-live.png");
 
@@ -181,12 +183,195 @@ int renderShowcaseScreenshots(AlesisQs61Processor& proc) {
         "SND1:VOICE    ", "Snd:GrndPianoL", 0, true, true,
         { 0, 0, 0, 0 }, { 0.95f, 0.72f, 0.48f, 0.24f }, 0.0f, false);
     ed->setInspectorVisible(false);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().setPreviewSnapshot(editSnap);
     const bool ok4 = saveComponentPng(*ed, "docs/screenshots/edit-mode.png");
 
     ed.reset();
     return (ok1 && okPrev && ok2 && ok3 && ok4) ? 0 : 1;
+}
+
+int runUiSuiteVerification(AlesisQs61Processor& proc) {
+    int fails = 0;
+    auto check = [&](bool cond, const char* msg) {
+        if (!cond) {
+            std::printf("QS61 VERIFY FAIL: %s\n", msg);
+            ++fails;
+        }
+    };
+
+    // 1. Phase 0: v2 XML state persistence, program recall, syncPanelFromParameters on all paths, no redundant disk reloads
+    proc.setCurrentProgram(42);
+    proc.uiSetSlider(0, 0.77f);
+    proc.uiSetSlider(3, 0.22f);
+    proc.uiSetFxMix(1.25f);
+    proc.midiCc().assignCc("ctrl_a", 74);
+    proc.midiCc().setMappingRange("ctrl_a", 0.1f, 0.9f, true, 0.25f);
+    proc.midiCc().setLocked("ctrl_b", true);
+
+    auto ext = proc.getExtendedSettings();
+    ext.rt.ignoreProgramChange = true;
+    ext.rt.midiChannelFilter = 3;
+    ext.rt.velocityCurve = 0.35f;
+    ext.rt.masterVolumeDb = -2.5f;
+    ext.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Brickwall);
+    ext.rt.lockMasterSection = false;
+    ext.qwertyCaptureEnabled = false;
+    ext.theme = suite::UiTheme::DarkGraphite;
+    proc.applyExtendedSettings(ext);
+
+    // Pump one block to process queued program change & verify RT execution
+    {
+        juce::AudioBuffer<float> buf(2, 256);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(3, 74, 64), 32);
+        midi.addEvent(juce::MidiMessage::controllerEvent(3, 121, 0), 64);
+        midi.addEvent(juce::MidiMessage::controllerEvent(3, 120, 0), 96);
+        midi.addEvent(juce::MidiMessage::controllerEvent(3, 123, 0), 128);
+        proc.processBlock(buf, midi);
+    }
+
+    // Undo / Redo + A/B Compare round-trip
+    proc.uiSetSlider(1, 0.30f);
+    proc.pushUndoSnapshot("SliderB 30");
+    proc.uiSetSlider(1, 0.85f);
+    proc.pushUndoSnapshot("SliderB 85");
+    check(proc.canUndo(), "Undo stack records snapshots");
+    proc.performUndo();
+    check(std::fabs(proc.apvts().getRawParameterValue("ctrl_b")->load() - 0.30f) < 0.02f,
+          "Undo restores Slider B to 0.30");
+    proc.performRedo();
+    check(std::fabs(proc.apvts().getRawParameterValue("ctrl_b")->load() - 0.85f) < 0.02f,
+          "Redo restores Slider B to 0.85");
+
+    proc.selectAbSlot(1);
+    proc.uiSetSlider(2, 0.90f);
+    proc.selectAbSlot(0);
+    check(std::fabs(proc.apvts().getRawParameterValue("ctrl_c")->load() - 0.0f) < 0.02f,
+          "A/B Compare restores Slot A Slider C");
+
+    juce::MemoryBlock stateBlob;
+    proc.getStateInformation(stateBlob);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+    check(xml != nullptr && xml->hasTagName("OpenQS61State"), "State writes clean v2 <OpenQS61State> wrapper");
+    if (xml != nullptr) {
+        auto* paramsEl = xml->getChildByName("QS61Params");
+        check(paramsEl != nullptr && !paramsEl->hasAttribute("sramB64") && !paramsEl->hasAttribute("romPath"),
+              "Non-parameter metadata separated from APVTS <QS61Params>");
+    }
+
+    // Re-applying state to same processor must NOT trigger redundant ROM disk reloads
+    const int reloadsBefore = proc.diskReloadCount();
+    proc.setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+    check(proc.diskReloadCount() == reloadsBefore,
+          "Phase 0: Re-applying matching ROM paths skips redundant disk reloads");
+
+    // Restoring into a fresh processor must recall program, APVTS panel sliders, CC mappings, locks, settings, and A/B slots
+    AlesisQs61Processor proc2;
+    proc2.prepareToPlay(48000.0, 256);
+    proc2.setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+    check(proc2.getCurrentProgram() == 42, "Phase 0: setStateInformation restores currentProgram_ (42)");
+    const auto snap2 = proc2.getUiSnapshot(false);
+    check(std::fabs(snap2.sliderA - 0.77f) < 0.02f && std::fabs(snap2.sliderD - 0.22f) < 0.02f
+          && std::fabs(snap2.fxMix - 1.25f) < 0.02f,
+          "Phase 0: syncPanelFromParameters runs on all setStateInformation paths");
+    check(proc2.midiCc().assignment("ctrl_a") == 74 && proc2.midiCc().isLocked("ctrl_b"),
+          "Phase 1: MIDI CC mapping and parameter lock survive state round-trip");
+    check(proc2.getExtendedSettings().rt.ignoreProgramChange
+          && proc2.getExtendedSettings().rt.midiChannelFilter == 3
+          && proc2.getExtendedSettings().theme == suite::UiTheme::DarkGraphite,
+          "Phase 1: ExtendedSettings survive state round-trip");
+    proc2.selectAbSlot(1);
+    check(std::fabs(proc2.apvts().getRawParameterValue("ctrl_c")->load() - 0.90f) < 0.02f,
+          "Phase 1: A/B Compare Slot B survives state round-trip");
+
+    // Legacy v1 binary ('QS61') backward compatibility
+    {
+        juce::MemoryBlock v1;
+        juce::MemoryOutputStream mos(v1, false);
+        mos.writeInt(static_cast<int>(0x51533631u));
+        mos.writeInt(1);
+        auto pXml = proc.apvts().copyState().createXml();
+        mos.writeString(pXml ? pXml->toString() : juce::String());
+        mos.writeString("");
+        mos.writeString("");
+        mos.writeInt(0);
+        AlesisQs61Processor procLeg;
+        procLeg.prepareToPlay(48000.0, 256);
+        procLeg.setStateInformation(v1.getData(), static_cast<int>(v1.getSize()));
+        check(std::fabs(procLeg.getUiSnapshot(false).sliderA - 0.77f) < 0.02f,
+              "Phase 0: Legacy v1 binary state restores APVTS parameters cleanly");
+    }
+
+    // 2. Phase 0: MidiOutFramer split SysEx + interleaved clock + 3-byte CC
+    {
+        suite::MidiOutFramer<> framer;
+        juce::MidiBuffer outMidi;
+        const uint8_t stream[] = { 0xF0, 0x00, 0x00, 0x0E, 0x0E, 0xF8, 0x00, 0x01, 0xF7, 0xB0, 0x0C, 0x7F };
+        for (uint8_t b : stream) framer.pushByteToMidiBuffer(b, 0, outMidi);
+        int syxCount = 0, rtCount = 0, ccCount = 0;
+        for (const auto meta : outMidi) {
+            const auto msg = meta.getMessage();
+            if (msg.isSysEx() && msg.getRawDataSize() == 8) ++syxCount;
+            else if (msg.isMidiClock()) ++rtCount;
+            else if (msg.isController() && msg.getControllerNumber() == 12 && msg.getControllerValue() == 127) ++ccCount;
+        }
+        check(syxCount == 1 && rtCount == 1 && ccCount == 1,
+              "Phase 0: MidiOutFramer frames split Alesis SysEx + realtime clock + CC without drops");
+    }
+
+    // 3. Phase 1: Alesis QS6.1 .syx export/import round-trip + PatchBankManager banks/favorites/dedup/zip
+    {
+        const auto tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("qs61_verify_tmp");
+        tmpDir.createDirectory();
+        const auto syxFile = tmpDir.getChildFile("prog42.syx");
+        check(proc.exportProgramSysex(syxFile) && syxFile.getSize() == 408,
+              "Phase 1: exportProgramSysex writes valid 408-byte Alesis QS User Program Dump");
+        check(proc2.importPatchFile(syxFile), "Phase 1: importPatchFile parses Alesis QS .syx dump");
+        const auto zipFile = tmpDir.getChildFile("pack.zip");
+        check(proc.exportPatchPackZip(zipFile) && zipFile.existsAsFile() && zipFile.getSize() > 32,
+              "Phase 1: exportPatchPackZip creates valid portable .zip pack");
+
+        proc.rebuildPatchManagerBanks();
+        check(proc.patchManager().banks().size() >= 6,
+              "Phase 1: PatchBankManager exposes ROM Preset 1-3, User SRAM, QCard Slot, and User banks");
+        const auto uri = proc.patchManager().banks()[0].patches[0].uri;
+        proc.patchManager().setFavorite(uri, true);
+        suite::PatchQueryFilter favFilter;
+        favFilter.favoritesOnly = true;
+        check(!proc.patchManager().query(favFilter).empty(),
+              "Phase 1: PatchBankManager Favorites filter works");
+        proc.patchManager().setFavorite(uri, false);
+        tmpDir.deleteRecursively();
+    }
+
+    // 4. Phase 1: Editor QWERTY default OFF, collapsible keyboard/inspector, overlays open/close & paint cleanly
+    {
+        std::unique_ptr<AlesisQs61Editor> ed(static_cast<AlesisQs61Editor*>(proc2.createEditor()));
+        check(ed != nullptr, "Editor instantiates cleanly");
+        if (ed) {
+            check(!ed->getWantsKeyboardFocus() && !ed->panel().getWantsKeyboardFocus(),
+                  "Phase 1: QWERTY capture defaults OFF in plugin editor");
+            ed->setKeyboardVisible(false);
+            check(!ed->panel().isKeyboardVisible()
+                  && ed->panel().currentLogicalH() == qs61ui::Qs61Panel::kNoKbCompactH,
+                  "Phase 1: Collapsible on-screen keyboard hides cleanly");
+            ed->setKeyboardVisible(true);
+            ed->setInspectorVisible(true);
+            ed->setBrowserOverlayVisible(true);
+            juce::Image img1(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);
+            { juce::Graphics g(img1); ed->paintEntireComponent(g, false); }
+            ed->setBrowserOverlayVisible(false);
+            ed->setSettingsOverlayVisible(true);
+            juce::Image img2(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);
+            { juce::Graphics g(img2); ed->paintEntireComponent(g, false); }
+            ed->setSettingsOverlayVisible(false);
+            ed->setInspectorVisible(false);
+        }
+    }
+
+    std::printf("QS61 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
+    return fails;
 }
 
 int validateVst3Bundle(const juce::String& vst3Path, bool allowNoRom) {
@@ -282,12 +467,16 @@ int main(int argc, char** argv) {
 
     bool allowShowcase = false;
     bool allowNoRom = false;
+    bool verifyUi = false;
     for (int i = 1; i < argc; ++i) {
         if (juce::String(argv[i]) == "--showcase") {
             allowShowcase = true;
         }
         if (juce::String(argv[i]) == "--allow-no-rom") {
             allowNoRom = true;
+        }
+        if (juce::String(argv[i]) == "--verify-ui" || juce::String(argv[i]) == "--test-ui") {
+            verifyUi = true;
         }
     }
 
@@ -298,6 +487,10 @@ int main(int argc, char** argv) {
     AlesisQs61Processor proc;
     proc.setPlayConfigDetails(0, 2, 48000.0, 512);
     proc.prepareToPlay(48000.0, 512);
+
+    if (verifyUi) {
+        return runUiSuiteVerification(proc) == 0 ? 0 : 1;
+    }
 
     auto snap0 = proc.getUiSnapshot(false);
     if (!snap0.hw.romLoaded) {
@@ -336,14 +529,15 @@ int main(int argc, char** argv) {
     pumpBlocks(26);
 
     std::unique_ptr<AlesisQs61Editor> ed(static_cast<AlesisQs61Editor*>(proc.createEditor()));
+    const int chromeH = AlesisQs61Editor::kToolbarH + AlesisQs61Editor::kHoverH;
     ed->setInspectorVisible(false);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().refreshSnapshot();
     const bool ok1 = saveComponentPng(*ed, "docs/screenshots/front-panel-hero.png");
     const bool okPrev = saveComponentPng(*ed, "docs/screenshots/preview.png");
 
     ed->setInspectorVisible(true);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kExpandedH);
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kExpandedH + chromeH);
     ed->panel().refreshSnapshot();
     const bool ok2 = saveComponentPng(*ed, "docs/screenshots/emulator-overview.png");
 
@@ -361,7 +555,7 @@ int main(int argc, char** argv) {
     pumpBlocks(5);
 
     ed->setInspectorVisible(false);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().refreshSnapshot();
     const auto snapCtrl = proc.getUiSnapshot(false);
     std::printf("Controllers Shot: '%s' | 7seg=%s | bars=[%d,%d,%d,%d]\n",
@@ -380,7 +574,7 @@ int main(int argc, char** argv) {
     pumpBlocks(15);
 
     ed->setInspectorVisible(false);
-    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH);
+    ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().refreshSnapshot();
     const auto snapEdit = proc.getUiSnapshot(false);
     std::printf("Edit Shot: '%s' / '%s' | EDIT LED=%d\n",

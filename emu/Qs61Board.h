@@ -92,7 +92,21 @@ public:
     void runCycles(int cycles);
     void runMs(double ms);
     void renderAudio48k(float* outL, float* outR, int numFrames);
+    void renderAudioMulti48k(float* mainL, float* mainR,
+                             float* dryL, float* dryR,
+                             float* wetL, float* wetR, int numFrames);
     void renderAudioInterleaved48k(float* outStereo, int numFrames);
+
+    void setTurboMidi(bool enabled) noexcept { periph.sci0.turboMidi = enabled; }
+    void setClockScale(double pct) noexcept { clockScale_ = (pct < 25.0) ? 0.25 : ((pct > 200.0) ? 2.0 : pct * 0.01); }
+
+    // Live edit-buffer state snapshot (SRAM + panel + LCD) for lossless DAW project recall
+    void saveLiveEditState(std::vector<uint8_t>& out) const;
+    bool loadLiveEditState(const uint8_t* data, size_t len);
+
+    // Alesis QS6.1 Program Edit SysEx dump / import (F0 00 00 0E 0E ... F7)
+    void buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out) const;
+    bool importSysexBytes(const uint8_t* data, size_t len);
 
     // High-level I/O helpers
     void sendMidi(const uint8_t* bytes, size_t len);
@@ -106,7 +120,11 @@ public:
     Qs61BoardSnapshot snapshot(bool includeDisasm = false);
 
 private:
+    void updateLcdHintIfChanged();
+
     double cycleRemainder_ = 0.0;
+    double clockScale_ = 1.0;
+    uint64_t lastLcdHintWriteCount_ = UINT64_MAX;
 };
 
 } // namespace qs61

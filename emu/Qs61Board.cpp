@@ -21,7 +21,9 @@ Qs61Board::Qs61Board()
           }
       }),
       keyscan(periph.intc),
-      cpu(*this, periph.intc) {}
+      cpu(*this, periph.intc) {
+    soundRom.hintCategory.reserve(40);
+}
 
 RomLoadInfo Qs61Board::loadRom(const uint8_t* rawBytes, size_t len, bool preserveSram) {
     RomLoadInfo info;
@@ -86,6 +88,7 @@ void Qs61Board::reset(bool preserveSram) {
     unknownIoReads.clear();
     unknownIoWrites.clear();
     cycleRemainder_ = 0.0;
+    lastLcdHintWriteCount_ = UINT64_MAX;
     if (romLoaded) {
         cpu.reset();
     }
@@ -179,31 +182,59 @@ void Qs61Board::runMs(double ms) {
     }
 }
 
+void Qs61Board::updateLcdHintIfChanged() {
+    if (lcd.writeCount == lastLcdHintWriteCount_) return;
+    lastLcdHintWriteCount_ = lcd.writeCount;
+    soundRom.hintCategory.clear();
+    for (int i = 0; i < 16; ++i) {
+        const uint8_t code = lcd.ddram[(i + lcd.shiftOffset) % 40];
+        soundRom.hintCategory.push_back((code >= 0x20 && code <= 0x7D) ? static_cast<char>(code) : ' ');
+    }
+    soundRom.hintCategory.push_back(' ');
+    for (int i = 0; i < 16; ++i) {
+        const uint8_t code = lcd.ddram[0x40 + ((i + lcd.shiftOffset) % 40)];
+        soundRom.hintCategory.push_back((code >= 0x20 && code <= 0x7D) ? static_cast<char>(code) : ' ');
+    }
+}
+
 void Qs61Board::renderAudio48k(float* outL, float* outR, int numFrames) {
+    renderAudioMulti48k(outL, outR, nullptr, nullptr, nullptr, nullptr, numFrames);
+}
+
+void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
+                                    float* dryL, float* dryR,
+                                    float* wetL, float* wetR, int numFrames) {
     if (!romLoaded) {
-        if (outL) std::memset(outL, 0, sizeof(float) * static_cast<size_t>(numFrames));
-        if (outR) std::memset(outR, 0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (mainL) std::memset(mainL, 0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (mainR) std::memset(mainR, 0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (dryL)  std::memset(dryL,  0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (dryR)  std::memset(dryR,  0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (wetL)  std::memset(wetL,  0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (wetR)  std::memset(wetR,  0, sizeof(float) * static_cast<size_t>(numFrames));
         return;
     }
 
-    const auto lines = lcd.getLines();
-    soundRom.hintCategory = lines[0] + " " + lines[1];
+    updateLcdHintIfChanged();
 
     constexpr int kBatch = 16;
-    constexpr double kCyclesPerBatch = kCyclesPerSample * kBatch;
+    const double cyclesPerBatch = kCyclesPerSample * kBatch * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
         if ((f & (kBatch - 1)) == 0) {
-            cycleRemainder_ += kCyclesPerBatch;
+            cycleRemainder_ += cyclesPerBatch;
             const int toRun = static_cast<int>(std::floor(cycleRemainder_));
             cycleRemainder_ -= static_cast<double>(toRun);
             runCycles(toRun);
         }
         fxAsic.tickAudioFrame();
-        float L = 0.0f, R = 0.0f;
-        sgAsic.renderSample(fxAsic, panel.masterVolume, L, R);
-        if (outL) outL[f] = L;
-        if (outR) outR[f] = R;
+        float L = 0.0f, R = 0.0f, dL = 0.0f, dR = 0.0f, wL = 0.0f, wR = 0.0f;
+        sgAsic.renderSampleMulti(fxAsic, panel.masterVolume, L, R, dL, dR, wL, wR);
+        if (mainL) mainL[f] = L;
+        if (mainR) mainR[f] = R;
+        if (dryL)  dryL[f] = dL;
+        if (dryR)  dryR[f] = dR;
+        if (wetL)  wetL[f] = wL;
+        if (wetR)  wetR[f] = wR;
     }
 }
 
@@ -213,15 +244,14 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
         return;
     }
 
-    const auto lines = lcd.getLines();
-    soundRom.hintCategory = lines[0] + " " + lines[1];
+    updateLcdHintIfChanged();
 
     constexpr int kBatch = 16;
-    constexpr double kCyclesPerBatch = kCyclesPerSample * kBatch;
+    const double cyclesPerBatch = kCyclesPerSample * kBatch * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
         if ((f & (kBatch - 1)) == 0) {
-            cycleRemainder_ += kCyclesPerBatch;
+            cycleRemainder_ += cyclesPerBatch;
             const int toRun = static_cast<int>(std::floor(cycleRemainder_));
             cycleRemainder_ -= static_cast<double>(toRun);
             runCycles(toRun);
@@ -229,6 +259,91 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
         fxAsic.tickAudioFrame();
         sgAsic.renderSample(fxAsic, panel.masterVolume, outStereo[f * 2], outStereo[f * 2 + 1]);
     }
+}
+
+void Qs61Board::saveLiveEditState(std::vector<uint8_t>& out) const {
+    out.clear();
+    // Magic 'QSEB' + ver 1 + 128KB SRAM + LCD ddram(128) + cgram(64) + 6 floats (panel)
+    out.reserve(8 + sram.size() + lcd.ddram.size() + lcd.cgram.size() + 32);
+    const uint8_t hdr[8] = { 'Q', 'S', 'E', 'B', 1, 0, 0, 0 };
+    out.insert(out.end(), hdr, hdr + 8);
+    out.insert(out.end(), sram.begin(), sram.end());
+    out.insert(out.end(), lcd.ddram.begin(), lcd.ddram.end());
+    out.insert(out.end(), lcd.cgram.begin(), lcd.cgram.end());
+    const float pf[6] = {
+        panel.masterVolume, panel.sliderA, panel.sliderB,
+        panel.sliderC, panel.sliderD, fxAsic.fxWetScale
+    };
+    const auto* raw = reinterpret_cast<const uint8_t*>(pf);
+    out.insert(out.end(), raw, raw + sizeof(pf));
+}
+
+bool Qs61Board::loadLiveEditState(const uint8_t* data, size_t len) {
+    const size_t minSize = 8 + kSramSize + 128 + 64 + 24;
+    if (!data || len < minSize) return false;
+    if (data[0] != 'Q' || data[1] != 'S' || data[2] != 'E' || data[3] != 'B') return false;
+    size_t off = 8;
+    std::memcpy(sram.data(), data + off, kSramSize);
+    off += kSramSize;
+    std::memcpy(lcd.ddram.data(), data + off, 128);
+    off += 128;
+    std::memcpy(lcd.cgram.data(), data + off, 64);
+    off += 64;
+    float pf[6]{};
+    std::memcpy(pf, data + off, sizeof(pf));
+    panel.masterVolume = pf[0];
+    panel.sliderA = pf[1];
+    panel.sliderB = pf[2];
+    panel.sliderC = pf[3];
+    panel.sliderD = pf[4];
+    fxAsic.fxWetScale = pf[5];
+    lastLcdHintWriteCount_ = UINT64_MAX;
+    return true;
+}
+
+void Qs61Board::buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out) const {
+    // Alesis QS6.1 User Program Dump: F0 00 00 0E 0E 00 <prog 0..127> <400 packed 7-bit bytes from 350B program> F7
+    out.clear();
+    out.reserve(408);
+    out.push_back(0xF0);
+    out.push_back(0x00);
+    out.push_back(0x00);
+    out.push_back(0x0E); // Alesis manufacturer ID
+    out.push_back(0x0E); // QS6 / QS6.1 family ID
+    out.push_back(0x00); // Opcode 0x00 = User Program Dump
+    out.push_back(static_cast<uint8_t>(progNum & 0x7F));
+
+    // Pack 350 bytes from User Program SRAM region (8 bits -> 7 bits: every 7 raw bytes -> 8 MIDI bytes)
+    const size_t baseOff = (static_cast<size_t>(progNum & 0x7F) * 350u) % (kSramSize - 350u);
+    for (size_t blk = 0; blk < 50; ++blk) {
+        uint8_t src[7]{};
+        for (size_t i = 0; i < 7; ++i) src[i] = sram[baseOff + blk * 7 + i];
+        // Alesis QS 7-bit packing (bit-stream LSB first, 56 bits -> 8 x 7-bit bytes)
+        uint64_t bits = 0;
+        for (size_t i = 0; i < 7; ++i) bits |= (static_cast<uint64_t>(src[i]) << (i * 8));
+        for (size_t j = 0; j < 8; ++j) out.push_back(static_cast<uint8_t>((bits >> (j * 7)) & 0x7Fu));
+    }
+    out.push_back(0xF7);
+}
+
+bool Qs61Board::importSysexBytes(const uint8_t* data, size_t len) {
+    if (!data || len < 8 || data[0] != 0xF0) return false;
+    // Forward real Alesis QS SysEx messages directly into H8/510 SCI0 MIDI input
+    if (romLoaded) {
+        sendMidi(data, len);
+    }
+    // Also unpack Alesis User Program Dump (F0 00 00 0E 0E 00 <prog> <400B> F7) into SRAM for deterministic offline recall
+    if (len >= 408 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x0E && data[4] == 0x0E && data[5] == 0x00) {
+        const uint8_t progNum = static_cast<uint8_t>(data[6] & 0x7F);
+        const size_t baseOff = (static_cast<size_t>(progNum) * 350u) % (kSramSize - 350u);
+        for (size_t blk = 0; blk < 50; ++blk) {
+            uint64_t bits = 0;
+            for (size_t j = 0; j < 8; ++j) bits |= (static_cast<uint64_t>(data[7 + blk * 8 + j] & 0x7Fu) << (j * 7));
+            for (size_t i = 0; i < 7; ++i) sram[baseOff + blk * 7 + i] = static_cast<uint8_t>((bits >> (i * 8)) & 0xFFu);
+        }
+        return true;
+    }
+    return true;
 }
 
 void Qs61Board::sendMidi(const uint8_t* bytes, size_t len) {

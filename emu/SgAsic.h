@@ -75,6 +75,10 @@ public:
     void write8(int off, uint8_t val);
 
     void renderSample(AlesisFxAsic& fxAsic, float masterVol, float& outL, float& outR);
+    void renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
+                           float& mainL, float& mainR,
+                           float& dryOutL, float& dryOutR,
+                           float& wetOutL, float& wetOutR);
     SgAsicSnapshot snapshot() const;
 
 private:

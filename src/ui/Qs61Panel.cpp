@@ -127,7 +127,7 @@ void drawSilkscreenMatrixRow(
 } // namespace
 
 Qs61Panel::Qs61Panel(AlesisQs61Processor& proc) : proc_(proc) {
-    setWantsKeyboardFocus(true);
+    setWantsKeyboardFocus(false);
     chassisBackdrop_ = buildChassisBackdrop(kLogicalW, kCompactH, kTopBarH, kCheekW, kKeybedTop, kKeybedBot);
     buildGeometry();
     refreshSnapshot();
@@ -136,6 +136,26 @@ Qs61Panel::Qs61Panel(AlesisQs61Processor& proc) : proc_(proc) {
 
 Qs61Panel::~Qs61Panel() {
     stopTimer();
+    endGesture();
+}
+
+void Qs61Panel::beginGestureFor(const char* paramId) {
+    endGesture();
+    if (auto* p = proc_.apvts().getParameter(paramId)) {
+        activeGestureParam_ = p;
+        p->beginChangeGesture();
+    }
+}
+
+void Qs61Panel::endGesture() {
+    if (activeGestureParam_ != nullptr) {
+        activeGestureParam_->endChangeGesture();
+        activeGestureParam_ = nullptr;
+    }
+}
+
+void Qs61Panel::showParamContextMenu(const char* paramId, const juce::String& /*label*/, float /*defaultVal*/) {
+    proc_.midiCc().showMenu(juce::String(paramId), *this);
 }
 
 void Qs61Panel::setInspectorVisible(bool visible) {
@@ -293,7 +313,7 @@ void Qs61Panel::buildGeometry() {
 }
 
 juce::Point<float> Qs61Panel::toLogical(juce::Point<float> pt) const {
-    const float logicalH = static_cast<float>(inspectorVisible_ ? kExpandedH : kCompactH);
+    const float logicalH = static_cast<float>(currentLogicalH());
     const float sx = static_cast<float>(kLogicalW) / std::max(1.0f, static_cast<float>(getWidth()));
     const float sy = logicalH / std::max(1.0f, static_cast<float>(getHeight()));
     return { pt.x * sx, pt.y * sy };
@@ -714,7 +734,7 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
         return;
     }
 
-    const float y0 = static_cast<float>(kCompactH);
+    const float y0 = static_cast<float>(keyboardVisible_ ? kCompactH : kNoKbCompactH);
     const float h = static_cast<float>(kExpandedH - kCompactH);
 
     // Seamless continuation of dark anodized chassis + sculpted side cheeks for the inspector drawer
@@ -859,7 +879,7 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
     juce::Rectangle<float> cFx(1118.0f, cardY, 288.0f, cardH);
     drawCard(cFx, "48 kHz SCOPE & FX ASIC");
     {
-        juce::Rectangle<float> scope(cFx.getX() + 10.0f, cardY + 30.0f, cFx.getWidth() - 20.0f, 86.0f);
+        juce::Rectangle<float> scope(cFx.getX() + 10.0f, cardY + 28.0f, cFx.getWidth() - 20.0f, 74.0f);
         g.setColour(juce::Colour(0xFF080B09));
         g.fillRoundedRectangle(scope, 4.0f);
         g.setColour(juce::Colour(0xFF233022));
@@ -891,12 +911,12 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
             juce::Colour(0xFF7BE65A), juce::Colour(0xFFA8E65C),
             juce::Colour(0xFFEBC64E), juce::Colour(0xFFF2884B)
         };
-        float by = cardY + 126.0f;
-        g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
+        float by = cardY + 109.0f;
+        g.setFont(juce::FontOptions(9.2f, juce::Font::bold));
         for (int b = 0; b < 4; ++b) {
             g.setColour(juce::Colour(0xFF949DA9));
-            g.drawText(busNames[b], cFx.getX() + 10.0f, by, 54.0f, 14.0f, juce::Justification::centredLeft, false);
-            juce::Rectangle<float> tr(cFx.getX() + 66.0f, by + 2.0f, cFx.getWidth() - 78.0f, 10.0f);
+            g.drawText(busNames[b], cFx.getX() + 10.0f, by, 54.0f, 13.0f, juce::Justification::centredLeft, false);
+            juce::Rectangle<float> tr(cFx.getX() + 66.0f, by + 2.0f, cFx.getWidth() - 78.0f, 9.0f);
             g.setColour(juce::Colour(0xFF0A0C0E));
             g.fillRoundedRectangle(tr, 3.0f);
             const float lvl = std::clamp(snap_.hw.fx.busLevels[static_cast<size_t>(b)] * 16.0f, 0.0f, 1.0f);
@@ -904,12 +924,25 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
                 g.setColour(busCols[b]);
                 g.fillRoundedRectangle(tr.withWidth(tr.getWidth() * lvl), 3.0f);
             }
-            by += 19.0f;
+            by += 16.5f;
         }
+        g.setColour(juce::Colour(0xFF949DA9));
+        g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
+        const juce::Rectangle<float> fxBar(cFx.getX() + 66.0f, cardY + 181.0f, cFx.getWidth() - 78.0f, 11.0f);
+        inspectorFxMixRect_ = fxBar;
+        g.drawText("FX MIX", cFx.getX() + 10.0f, fxBar.getY() - 1.0f, 54.0f, 13.0f, juce::Justification::centredLeft, false);
+        g.setColour(juce::Colour(0xFF0A0C0E));
+        g.fillRoundedRectangle(fxBar, 3.0f);
+        const float mixNorm = std::clamp(snap_.fxMix / 1.5f, 0.0f, 1.0f);
+        g.setColour(juce::Colour(0xFF9BE665));
+        g.fillRoundedRectangle(fxBar.withWidth(fxBar.getWidth() * mixNorm), 3.0f);
+        g.setColour(juce::Colour(0xFF2F3A2B));
+        g.drawRoundedRectangle(fxBar, 3.0f, 1.0f);
+
         g.setColour(juce::Colour(0xFF7D8694));
         g.setFont(juce::FontOptions(10.0f, juce::Font::plain));
         g.drawText("FX Microcode Uploads: " + juce::String(static_cast<int64_t>(snap_.hw.fx.microcodeUploads)),
-                   cFx.getX() + 10.0f, cFx.getBottom() - 20.0f, cFx.getWidth() - 20.0f, 14.0f, juce::Justification::centredLeft, false);
+                   cFx.getX() + 10.0f, cFx.getBottom() - 19.0f, cFx.getWidth() - 20.0f, 14.0f, juce::Justification::centredLeft, false);
     }
 }
 
@@ -930,20 +963,26 @@ void Qs61Panel::paintDragOverlay(juce::Graphics& g) {
 }
 
 void Qs61Panel::paint(juce::Graphics& g) {
-    const float logicalH = static_cast<float>(inspectorVisible_ ? kExpandedH : kCompactH);
+    const float logicalH = static_cast<float>(currentLogicalH());
     const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kLogicalW);
     const float scaleY = static_cast<float>(getHeight()) / logicalH;
     g.addTransform(juce::AffineTransform::scale(scaleX, scaleY));
 
     // Cached brushed black anodized aluminum chassis + sculpted Alesis end cheeks
-    g.drawImageAt(chassisBackdrop_, 0, 0);
+    if (keyboardVisible_) {
+        g.drawImageAt(chassisBackdrop_, 0, 0);
+    } else {
+        g.drawImage(chassisBackdrop_, 0, 0, kLogicalW, kNoKbCompactH, 0, 0, kLogicalW, kNoKbCompactH);
+    }
 
     paintTopUtilityBar(g);
     paintFrontPanelSilkscreen(g);
     paintPerformanceSection(g);
     Qs61LcdView::paint(g, lcdBezelRect_, snap_.hw.lcd, snap_.hw.glass, snap_.hw.romLoaded);
     paintHardwareButtons(g);
-    paintKeyboard(g);
+    if (keyboardVisible_) {
+        paintKeyboard(g);
+    }
     paintInspector(g);
     paintDragOverlay(g);
 }
@@ -976,6 +1015,9 @@ int Qs61Panel::hitTestFader(juce::Point<float> p) const {
 }
 
 int Qs61Panel::hitTestKey(juce::Point<float> p, int& outVelocity) const {
+    if (!keyboardVisible_) {
+        return -1;
+    }
     for (const auto& k : blackKeys_) {
         if (k.rect.contains(p)) {
             const float relY = std::clamp((p.y - k.rect.getY()) / k.rect.getHeight(), 0.0f, 1.0f);
@@ -994,8 +1036,40 @@ int Qs61Panel::hitTestKey(juce::Point<float> p, int& outVelocity) const {
 }
 
 void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
-    grabKeyboardFocus();
+    if (qwertyEnabled_) grabKeyboardFocus();
     const auto p = toLogical(e.position);
+    const bool contextClick = e.mods.isPopupMenu() || e.mods.isAltDown();
+
+    static constexpr const char* kFaderParamIds[5] = { "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d" };
+    static constexpr const char* kFaderLabels[5] = { "Master Volume", "Controller A", "Controller B", "Controller C", "Controller D" };
+    static constexpr float kFaderDefaults[5] = { 0.85f, 0.0f, 0.0f, 0.0f, 0.5f };
+
+    if (const int f = hitTestFader(p); f >= 0) {
+        if (contextClick) {
+            showParamContextMenu(kFaderParamIds[f], kFaderLabels[f], kFaderDefaults[f]);
+            return;
+        }
+        dragMode_ = DragMode::Fader;
+        activeFaderIdx_ = f;
+        dragLastY_ = p.y;
+        const float curNorm = (f == 0) ? (snap_.masterVolume / 1.25f)
+                            : (f == 1 ? snap_.sliderA : (f == 2 ? snap_.sliderB : (f == 3 ? snap_.sliderC : snap_.sliderD)));
+        dragLastNorm_ = std::clamp(curNorm, 0.0f, 1.0f);
+        beginGestureFor(kFaderParamIds[f]);
+        if (!e.mods.isShiftDown()) mouseDrag(e);
+        return;
+    }
+
+    if (inspectorVisible_ && inspectorFxMixRect_.expanded(2.0f, 4.0f).contains(p)) {
+        if (contextClick) {
+            showParamContextMenu("fx_mix", "FX Wet Mix", 1.0f);
+            return;
+        }
+        dragMode_ = DragMode::FxMixBar;
+        beginGestureFor("fx_mix");
+        mouseDrag(e);
+        return;
+    }
 
     if (const int u = hitTestUtilButton(p); u >= 0) {
         handleUtilAction(utilButtons_[static_cast<size_t>(u)].id);
@@ -1003,7 +1077,13 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
     }
 
     if (sustainRect_.contains(p)) {
+        if (contextClick) {
+            showParamContextMenu("sustain", "Sustain Pedal", 0.0f);
+            return;
+        }
+        beginGestureFor("sustain");
         proc_.uiSetSustain(!snap_.sustainPedal);
+        endGesture();
         refreshSnapshot();
         repaint();
         return;
@@ -1017,21 +1097,24 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
-    if (const int f = hitTestFader(p); f >= 0) {
-        dragMode_ = DragMode::Fader;
-        activeFaderIdx_ = f;
-        mouseDrag(e);
-        return;
-    }
-
     if (pitchWheelRect_.contains(p)) {
+        if (contextClick) {
+            showParamContextMenu("pitch_wheel", "Pitch Wheel", 0.5f);
+            return;
+        }
         dragMode_ = DragMode::PitchWheel;
+        beginGestureFor("pitch_wheel");
         mouseDrag(e);
         return;
     }
 
     if (modWheelRect_.contains(p)) {
+        if (contextClick) {
+            showParamContextMenu("mod_wheel", "Mod Wheel", 0.0f);
+            return;
+        }
         dragMode_ = DragMode::ModWheel;
+        beginGestureFor("mod_wheel");
         mouseDrag(e);
         return;
     }
@@ -1050,13 +1133,25 @@ void Qs61Panel::mouseDrag(const juce::MouseEvent& e) {
 
     if (dragMode_ == DragMode::Fader && activeFaderIdx_ >= 0) {
         const auto& fg = faders_[static_cast<size_t>(activeFaderIdx_)];
-        const float norm = std::clamp((fg.trackRect.getBottom() - p.y) / fg.trackRect.getHeight(), 0.0f, 1.0f);
-        if (fg.id == 0) {
-            proc_.uiSetMasterVolume(norm * 1.25f);
+        float norm = 0.0f;
+        if (e.mods.isShiftDown()) {
+            const float dy = dragLastY_ - p.y;
+            norm = std::clamp(dragLastNorm_ + (dy / std::max(1.0f, fg.trackRect.getHeight())) * 0.25f, 0.0f, 1.0f);
+        } else {
+            norm = std::clamp((fg.trackRect.getBottom() - p.y) / fg.trackRect.getHeight(), 0.0f, 1.0f);
         }
-        if (fg.id > 0) {
-            proc_.uiSetSlider(fg.id - 1, norm);
-        }
+        dragLastY_ = p.y;
+        dragLastNorm_ = norm;
+        if (fg.id == 0) proc_.uiSetMasterVolume(norm * 1.25f);
+        if (fg.id > 0) proc_.uiSetSlider(fg.id - 1, norm);
+        refreshSnapshot();
+        repaint();
+        return;
+    }
+
+    if (dragMode_ == DragMode::FxMixBar) {
+        const float norm = std::clamp((p.x - inspectorFxMixRect_.getX()) / std::max(1.0f, inspectorFxMixRect_.getWidth()), 0.0f, 1.0f);
+        proc_.uiSetFxMix(norm * 1.5f);
         refreshSnapshot();
         repaint();
         return;
@@ -1081,16 +1176,10 @@ void Qs61Panel::mouseDrag(const juce::MouseEvent& e) {
     if (dragMode_ == DragMode::Key) {
         int vel = 100;
         const int midi = hitTestKey(p, vel);
-        if (midi == activeMouseMidi_) {
-            return;
-        }
-        if (activeMouseMidi_ >= 0) {
-            proc_.uiSetKey(activeMouseMidi_, false);
-        }
+        if (midi == activeMouseMidi_) return;
+        if (activeMouseMidi_ >= 0) proc_.uiSetKey(activeMouseMidi_, false);
         activeMouseMidi_ = midi;
-        if (midi >= 0) {
-            proc_.uiSetKey(midi, true, vel);
-        }
+        if (midi >= 0) proc_.uiSetKey(midi, true, vel);
         repaint();
     }
 }
@@ -1105,6 +1194,7 @@ void Qs61Panel::mouseUp(const juce::MouseEvent&) {
     if (dragMode_ == DragMode::Key && activeMouseMidi_ >= 0) {
         proc_.uiSetKey(activeMouseMidi_, false);
     }
+    endGesture();
 
     dragMode_ = DragMode::None;
     activeHwBtnIdx_ = -1;
@@ -1116,19 +1206,54 @@ void Qs61Panel::mouseUp(const juce::MouseEvent&) {
 
 void Qs61Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     const auto p = toLogical(e.position);
+    static constexpr const char* kFaderParamIds[5] = { "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d" };
     if (const int f = hitTestFader(p); f >= 0) {
-        if (f == 0) {
-            proc_.uiSetMasterVolume(0.85f);
-        }
-        if (f > 0) {
-            proc_.uiSetSlider(f - 1, (f == 4) ? 0.5f : 0.0f);
-        }
+        beginGestureFor(kFaderParamIds[f]);
+        if (f == 0) proc_.uiSetMasterVolume(0.85f);
+        if (f > 0) proc_.uiSetSlider(f - 1, (f == 4) ? 0.5f : 0.0f);
+        endGesture();
         refreshSnapshot();
         repaint();
         return;
     }
     if (modWheelRect_.contains(p)) {
+        beginGestureFor("mod_wheel");
         proc_.uiSetModWheel(0.0f);
+        endGesture();
+        refreshSnapshot();
+        repaint();
+        return;
+    }
+    if (inspectorVisible_ && inspectorFxMixRect_.expanded(2.0f, 4.0f).contains(p)) {
+        beginGestureFor("fx_mix");
+        proc_.uiSetFxMix(1.0f);
+        endGesture();
+        refreshSnapshot();
+        repaint();
+    }
+}
+
+void Qs61Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+    if (!scrollWheelEnabled_ || std::fabs(wheel.deltaY) < 1e-4f) return;
+    const auto p = toLogical(e.position);
+    const float step = (e.mods.isShiftDown() ? 0.01f : 0.04f) * (wheel.deltaY > 0.0f ? 1.0f : -1.0f);
+    static constexpr const char* kFaderParamIds[5] = { "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d" };
+    if (const int f = hitTestFader(p); f >= 0) {
+        beginGestureFor(kFaderParamIds[f]);
+        if (f == 0) proc_.uiSetMasterVolume(std::clamp(snap_.masterVolume + step * 1.25f, 0.0f, 1.25f));
+        else {
+            const float cur = (f == 1 ? snap_.sliderA : (f == 2 ? snap_.sliderB : (f == 3 ? snap_.sliderC : snap_.sliderD)));
+            proc_.uiSetSlider(f - 1, std::clamp(cur + step, 0.0f, 1.0f));
+        }
+        endGesture();
+        refreshSnapshot();
+        repaint();
+        return;
+    }
+    if (modWheelRect_.contains(p)) {
+        beginGestureFor("mod_wheel");
+        proc_.uiSetModWheel(std::clamp(snap_.modWheel + step, 0.0f, 1.0f));
+        endGesture();
         refreshSnapshot();
         repaint();
     }
@@ -1145,6 +1270,35 @@ void Qs61Panel::mouseMove(const juce::MouseEvent& e) {
         hoverSustain_ = hs;
         repaint();
     }
+    if (!onHoverInfo) return;
+    static constexpr const char* kFaderParamIds[5] = { "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d" };
+    static constexpr const char* kFaderLabels[5] = { "Master Volume", "Controller A (CC12)", "Controller B (CC13)", "Controller C (CC91)", "Controller D (CC93)" };
+    if (const int f = hitTestFader(p); f >= 0) {
+        const float v = (f == 0) ? (snap_.masterVolume * 100.0f)
+                      : ((f == 1 ? snap_.sliderA : (f == 2 ? snap_.sliderB : (f == 3 ? snap_.sliderC : snap_.sliderD))) * 100.0f);
+        const juce::String pid(kFaderParamIds[f]);
+        onHoverInfo(kFaderLabels[f], juce::String(juce::roundToInt(v)) + "%",
+                    proc_.midiCc().assignment(pid), proc_.midiCc().isLocked(pid),
+                    proc_.midiCc().isLearning(pid),
+                    "Drag to adjust, Shift for fine control, double-click to reset, right-click for Lock/CC");
+        return;
+    }
+    if (modWheelRect_.contains(p)) {
+        onHoverInfo("Mod Wheel", juce::String(juce::roundToInt(snap_.modWheel * 100.0f)) + "%",
+                    proc_.midiCc().assignment("mod_wheel"), proc_.midiCc().isLocked("mod_wheel"), false,
+                    "Modulation Wheel (CC 1)");
+        return;
+    }
+    if (pitchWheelRect_.contains(p)) {
+        onHoverInfo("Pitch Wheel", juce::String((snap_.pitchWheel - 0.5f) * 200.0f, 1) + "%",
+                    -1, false, false, "Spring-return Pitch Bend Wheel");
+        return;
+    }
+    if (hb >= 0) {
+        onHoverInfo("QS6.1 Button", hwButtons_[static_cast<size_t>(hb)].capLabel, -1, false, false, "Hardware Front Panel Switch");
+        return;
+    }
+    onHoverInfo({}, {}, -1, false, false, {});
 }
 
 void Qs61Panel::mouseExit(const juce::MouseEvent&) {
@@ -1154,9 +1308,11 @@ void Qs61Panel::mouseExit(const juce::MouseEvent&) {
         hoverSustain_ = false;
         repaint();
     }
+    if (onHoverInfo) onHoverInfo({}, {}, -1, false, false, {});
 }
 
 bool Qs61Panel::keyPressed(const juce::KeyPress& key) {
+    if (!qwertyEnabled_) return false;
     const int midi = qwertyKeyToMidi(key.getKeyCode());
     if (midi >= 0 && !qwertyKeysDown_[static_cast<size_t>(midi)]) {
         qwertyKeysDown_[static_cast<size_t>(midi)] = true;
@@ -1167,6 +1323,7 @@ bool Qs61Panel::keyPressed(const juce::KeyPress& key) {
 }
 
 bool Qs61Panel::keyStateChanged(bool) {
+    if (!qwertyEnabled_) return false;
     bool changed = false;
     static constexpr int kTracked[] = {
         'Z','S','X','D','C','V','G','B','H','N','J','M',
@@ -1244,7 +1401,7 @@ void Qs61Panel::openSampleRomChooser() {
 bool Qs61Panel::isInterestedInFileDrag(const juce::StringArray& files) {
     for (const auto& f : files) {
         auto low = f.toLowerCase();
-        if (low.endsWith(".bin") || low.endsWith(".rom") || low.endsWith(".img") || low.endsWith(".zip")) {
+        if (low.endsWith(".bin") || low.endsWith(".rom") || low.endsWith(".img") || low.endsWith(".zip") || low.endsWith(".syx")) {
             return true;
         }
     }
@@ -1262,7 +1419,11 @@ void Qs61Panel::fileDragExit(const juce::StringArray&) {
 }
 
 void Qs61Panel::loadDroppedFile(const juce::File& file) {
-    if (!file.existsAsFile()) {
+    if (!file.existsAsFile()) return;
+    if (file.hasFileExtension(".syx")) {
+        proc_.importPatchFile(file);
+        refreshSnapshot();
+        repaint();
         return;
     }
     if (!file.hasFileExtension(".zip") && file.getSize() >= 4 * 1024 * 1024) {

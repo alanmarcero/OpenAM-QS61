@@ -73,6 +73,7 @@ public:
     uint8_t tdr = 0xFF;
     uint8_t ssr = 0x84;
     uint8_t rdr = 0;
+    bool turboMidi = false;
 
     H8500Sci(int channel, H8510Intc& intc, int irqBase, std::function<void(int, uint8_t)> onTx);
     void reset();

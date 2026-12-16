@@ -1,6 +1,8 @@
 param(
     [string]$Target = "",
-    [switch]$TestsOnly
+    [switch]$TestsOnly,
+    [string]$AsioSdkDir = "",
+    [string]$ClapDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,6 +36,12 @@ $cmakeArgs = @(
 )
 if ((Test-Path $juceLocal) -and (-not $TestsOnly)) {
     $cmakeArgs += "-DQS61_JUCE_DIR=$juceLocal"
+}
+if ($AsioSdkDir -ne "") {
+    $cmakeArgs += "-DOPENAM_ASIO_SDK_DIR=$AsioSdkDir"
+}
+if ($ClapDir -ne "") {
+    $cmakeArgs += "-DOPENAM_CLAP_DIR=$ClapDir"
 }
 
 & cmake @cmakeArgs
