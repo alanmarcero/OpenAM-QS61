@@ -28,6 +28,7 @@ add_library(qs61_core STATIC
     emu/SgAsic.cpp
     emu/FxAsic.cpp
     emu/Qs61Board.cpp)
+set_target_properties(qs61_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_include_directories(qs61_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(qs61_core PRIVATE /O2 /W3)

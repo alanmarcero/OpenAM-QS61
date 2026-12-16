@@ -42,7 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev \
+          sudo apt-get install -y -qq zip libasound2-dev libjack-jackd2-dev libx11-dev libxext-dev \
             libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxrender-dev \
             libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
 
@@ -88,14 +88,13 @@ jobs:
           if [ -d build/AlesisQS61_artefacts/AU ]; then cp -R build/AlesisQS61_artefacts/AU/* dist/; fi
           if [ -d build/AlesisQS61_artefacts/Release/LV2 ]; then cp -R build/AlesisQS61_artefacts/Release/LV2/* dist/; fi
           if [ -d build/AlesisQS61_artefacts/LV2 ]; then cp -R build/AlesisQS61_artefacts/LV2/* dist/; fi
-          tar -czf "OpenAM-QS61-${{ matrix.name }}.tar.gz" -C dist .
+          (cd dist && zip -r -y "../OpenAM-QS61-${{ matrix.name }}.zip" .)
 
       - uses: actions/upload-artifact@v4
         with:
           name: OpenAM-QS61-${{ matrix.name }}
           path: |
             OpenAM-QS61-*.zip
-            OpenAM-QS61-*.tar.gz
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
