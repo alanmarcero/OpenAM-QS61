@@ -187,6 +187,14 @@ void AlesisSgAsic::updateOneShotFlag(SgVoiceState& v) {
 }
 
 void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& outL, float& outR) {
+    float dryL = 0.0f, dryR = 0.0f, wetL = 0.0f, wetR = 0.0f;
+    renderSampleMulti(fxAsic, masterVol, outL, outR, dryL, dryR, wetL, wetR);
+}
+
+void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
+                                     float& outL, float& outR,
+                                     float& dryOutL, float& dryOutR,
+                                     float& wetOutL, float& wetOutR) {
     float dryL = 0.0f, dryR = 0.0f;
     float s0L = 0.0f, s0R = 0.0f;
     float s1L = 0.0f, s1R = 0.0f;
@@ -292,6 +300,10 @@ void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& ou
     fxAsic.processSample(dryL, dryR, s0L, s0R, s1L, s1R, s2L, s2R, s3L, s3R, fxL, fxR);
     outL = fxL * masterVol;
     outR = fxR * masterVol;
+    dryOutL = dryL * masterVol;
+    dryOutR = dryR * masterVol;
+    wetOutL = (fxL - dryL) * masterVol;
+    wetOutR = (fxR - dryR) * masterVol;
 
     peakL = std::max(peakL * 0.9992f, std::fabs(outL));
     peakR = std::max(peakR * 0.9992f, std::fabs(outR));

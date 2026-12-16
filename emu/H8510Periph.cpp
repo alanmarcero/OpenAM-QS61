@@ -267,7 +267,7 @@ void H8500Sci::step(int cycles) {
             rxHead_ = (rxHead_ + 1) & (kRxBufSize - 1);
             --rxCount_;
             ssr |= 0x40; // RDRF
-            rxCycles_ = std::min(byteCycles(), 3200);
+            rxCycles_ = turboMidi ? 240 : std::min(byteCycles(), 3200);
             syncIrqs();
         }
     }
@@ -303,7 +303,7 @@ void H8500Sci::write8(int off, uint8_t val) {
                 if (onTx_) onTx_(channel_, val);
                 ssr &= static_cast<uint8_t>(~0x84);
                 txPending_ = true;
-                txCycles_ = std::min(byteCycles(), 3200);
+                txCycles_ = turboMidi ? 240 : std::min(byteCycles(), 3200);
                 syncIrqs();
             }
             break;
@@ -313,7 +313,7 @@ void H8500Sci::write8(int off, uint8_t val) {
                 if (onTx_) onTx_(channel_, tdr);
                 ssr &= static_cast<uint8_t>(~0x84);
                 txPending_ = true;
-                txCycles_ = std::min(byteCycles(), 3200);
+                txCycles_ = turboMidi ? 240 : std::min(byteCycles(), 3200);
             }
             syncIrqs();
             break;

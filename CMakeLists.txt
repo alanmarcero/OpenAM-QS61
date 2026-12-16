@@ -19,6 +19,10 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(CTest)
+enable_testing()
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenAMSuite.cmake)
+
 # Pure C++17 hardware emulator core (zero JUCE dependency)
 add_library(qs61_core STATIC
     emu/H8510.cpp
@@ -42,9 +46,13 @@ option(QS61_BUILD_TESTS "Build H8/510 CPU and QS6.1 hardware tests" ON)
 if(QS61_BUILD_TESTS)
     add_executable(test_h8510 tests/test_h8510.cpp)
     target_link_libraries(test_h8510 PRIVATE qs61_core)
+    add_test(NAME qs61_cpu_h8510 COMMAND test_h8510)
 
     add_executable(test_qs61_hw tests/test_qs61_hw.cpp)
     target_link_libraries(test_qs61_hw PRIVATE qs61_core)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
+        add_test(NAME qs61_hw_rom_tests COMMAND test_qs61_hw)
+    endif()
 endif()
 
 option(QS61_BUILD_PLUGIN "Build JUCE VST3 / Standalone plugin" ON)
@@ -84,7 +92,7 @@ if(QS61_BUILD_PLUGIN)
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT TRUE
         IS_MIDI_EFFECT FALSE
-        EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         COPY_PLUGIN_AFTER_BUILD FALSE
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
@@ -110,8 +118,14 @@ if(QS61_BUILD_PLUGIN)
         PRIVATE
             qs61_core
             juce::juce_audio_utils
+            juce::juce_gui_extra
         PUBLIC
             juce::juce_recommended_config_flags)
+
+    openam_configure_audio_drivers(AlesisQS61)
+    openam_attach_low_latency_standalone(AlesisQS61 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(AlesisQS61 "com.alanmarcero.openamqs61" instrument synthesizer polyphonic stereo)
+    openam_sign_macos_bundles(AlesisQS61)
 
     option(QS61_SNAPSHOT "Build headless UI screenshot and VST3 validation tool" ON)
     if(QS61_SNAPSHOT)
@@ -131,6 +145,8 @@ if(QS61_BUILD_PLUGIN)
             qs61_core
             juce::juce_audio_utils
             juce::juce_audio_processors
+            juce::juce_gui_extra
             juce::juce_recommended_config_flags)
+        add_test(NAME qs61_ui_suite_checks COMMAND AlesisQS61Shot --verify-ui)
     endif()
 endif()
