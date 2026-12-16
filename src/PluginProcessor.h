@@ -104,6 +104,7 @@ public:
     // Direct helper for headless tests / snapshot renderer
     void runMsDirect(double ms);
     int diskReloadCount() const noexcept { return diskReloadCount_.load(std::memory_order_relaxed); }
+    suite::LastSessionState& lastSessionForTesting() noexcept { return lastSession_; }
 
     // Suite integration API
     MidiCcMapping& midiCc() { return midiCc_; }
@@ -116,7 +117,7 @@ public:
 
     void rebuildPatchManagerBanks();
     bool loadPatchRecord(const suite::PatchRecord& rec);
-    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId);
+    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId, const juce::String& category = {});
     bool revertToSavedPatch();
     void initPatch();
     void mutateCurrentPatch(float amount01);
@@ -236,7 +237,8 @@ private:
     void publishUiSnapshotLocked();
 
     juce::MemoryBlock capturePatchStateBlock();
-    void applyPatchStateBlock(const juce::MemoryBlock& mb);
+    void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
+    void updateLatencyOnMessageThread();
     static bool extractRomBytes(const juce::File& file, std::vector<uint8_t>& out, size_t minSize, juce::String& outName);
     void saveRememberedPaths();
     void loadRememberedPaths(juce::File& outFw, juce::File& outSrom, juce::File& outQcard) const;
@@ -262,6 +264,7 @@ private:
     std::vector<float> dry48R_;
     std::vector<float> wet48L_;
     std::vector<float> wet48R_;
+    std::vector<float> monoScratchR_;
     std::array<float, 4> histL_{};
     std::array<float, 4> histR_{};
     std::array<float, 4> dryHistL_{};

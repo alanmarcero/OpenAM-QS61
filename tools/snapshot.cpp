@@ -345,6 +345,75 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
         tmpDir.deleteRecursively();
     }
 
+    // 3b. Regressions: mono buffer bounds safety, 96kHz 1-sample MIDI sub-block resampling,
+    // zeroLatencyMode PDC, parameter lock protection on initPatch, and LastSessionState restart recall
+    {
+        for (int n : {128, 2048}) {
+            juce::AudioBuffer<float> monoBuf(1, n);
+            juce::MidiBuffer mb;
+            mb.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(100)), 0);
+            mb.addEvent(juce::MidiMessage::noteOff(1, 60), 1);
+            proc.processBlock(monoBuf, mb);
+            bool finite = true;
+            for (int i = 0; i < n; ++i) {
+                if (!std::isfinite(monoBuf.getSample(0, i))) finite = false;
+            }
+            check(finite, "Regression: Mono buffer (1-ch under stereo Bus 0) processed safely without OOB");
+        }
+
+        // 96 kHz sub-block stability with 1-sample MIDI spacing
+        AlesisQs61Processor proc96;
+        proc96.prepareToPlay(96000.0, 256);
+        for (int b = 0; b < 8; ++b) {
+            juce::AudioBuffer<float> buf96(2, 64);
+            juce::MidiBuffer m96;
+            m96.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(90)), 1);
+            m96.addEvent(juce::MidiMessage::noteOff(1, 60), 2);
+            proc96.processBlock(buf96, m96);
+            check(std::isfinite(buf96.getSample(0, 0)) && std::isfinite(buf96.getSample(1, 63)),
+                  "Regression: 96kHz 1-sample sub-block resampler produces finite audio");
+        }
+
+        // zeroLatencyMode PDC switching (Lookahead=64 vs zeroLatencyMode=0)
+        auto sLat = proc96.getExtendedSettings();
+        sLat.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Lookahead);
+        sLat.rt.zeroLatencyMode = false;
+        proc96.applyExtendedSettings(sLat);
+        check(proc96.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples,
+              "Regression: Lookahead limiter reports 64-sample PDC latency");
+        sLat.rt.zeroLatencyMode = true;
+        proc96.applyExtendedSettings(sLat);
+        check(proc96.getLatencySamples() == 0,
+              "Regression: zeroLatencyMode forces 0-sample PDC latency");
+
+        // Parameter lock protection across initPatch
+        proc96.uiSetSlider(1, 0.73f);
+        proc96.midiCc().setLocked("ctrl_b", true);
+        proc96.initPatch();
+        check(std::fabs(proc96.apvts().getRawParameterValue("ctrl_b")->load() - 0.73f) < 0.02f,
+              "Regression: initPatch respects locked ctrl_b parameter");
+
+        // LastSessionState flush & recall across instances
+        const auto tmpSess = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("qs61_sess_" + juce::String::toHexString(juce::Random::getSystemRandom().nextInt64()) + ".bin");
+        {
+            AlesisQs61Processor pA;
+            pA.lastSessionForTesting().enableForTesting(tmpSess);
+            pA.setCurrentProgram(17);
+            pA.uiSetSlider(0, 0.64f);
+            check(pA.lastSessionForTesting().isDirty(), "Regression: LastSessionState marked dirty on edit");
+        }
+        check(tmpSess.existsAsFile(), "Regression: LastSessionState flushed to disk on shutdown");
+        {
+            AlesisQs61Processor pB;
+            pB.lastSessionForTesting().enableForTesting(tmpSess);
+            check(pB.getCurrentProgram() == 17, "Regression: LastSessionState recalled program 17");
+            check(std::fabs(pB.apvts().getRawParameterValue("ctrl_a")->load() - 0.64f) < 0.02f,
+                  "Regression: LastSessionState recalled ctrl_a=0.64");
+        }
+        tmpSess.deleteFile();
+    }
+
     // 4. Phase 1: Editor QWERTY default OFF, collapsible keyboard/inspector, overlays open/close & paint cleanly
     {
         std::unique_ptr<AlesisQs61Editor> ed(static_cast<AlesisQs61Editor*>(proc2.createEditor()));
