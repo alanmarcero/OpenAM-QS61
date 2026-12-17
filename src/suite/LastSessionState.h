@@ -9,11 +9,12 @@
 namespace suite
 {
 
-// Persists a plugin's most recent full state (settings, active patch, and live edits)
-// to user app-data so both the VSTi (on DAW reset/new session) and the Standalone app
-// (on restart, including crash recovery) recall where the user left off.
-// Saved DAW projects still override this cleanly via setStateInformation().
-// Uses InterProcessLock + atomic TemporaryFile swap so concurrent DAW instances never corrupt state.
+// Persists the Standalone app's most recent full state (settings, active patch, and live edits)
+// to user app-data for restart and crash recovery (or to an isolated file via enableForTesting()).
+// DAW plugin instances stay disabled so simultaneous instances never clobber a shared
+// last-state-plugin.bin or overwrite fresh instances; the host owns per-instance state via
+// getStateInformation()/setStateInformation().
+// Uses InterProcessLock + atomic TemporaryFile swap so concurrent standalone processes never corrupt state.
 class LastSessionState final : private juce::AudioProcessorParameter::Listener,
                                private juce::AudioProcessorListener,
                                private juce::Timer
@@ -45,11 +46,13 @@ public:
         LastSessionState *owner_ = nullptr;
     };
 
+    static constexpr int kAutosaveIntervalMs = 2500;
+    static constexpr int kMaxDebounceTicks = 3;
+
     LastSessionState(juce::AudioProcessor &processor, juce::String pluginFolderName)
         : processor_(processor),
           pluginFolderName_(std::move(pluginFolderName)),
-          enabled_(processor.wrapperType != juce::AudioProcessor::wrapperType_Undefined
-                   && !isPluginHelperProcess())
+          enabled_(isStandalone(processor) && !isPluginHelperProcess())
     {
     }
 
@@ -62,9 +65,11 @@ public:
     // banks/presets, and default state are initialized.
     void initialize()
     {
-        if (initialized_)
+        if (initialized_ || isDestroyed_.load(std::memory_order_acquire))
             return;
         initialized_ = true;
+        if (!enabled_.load(std::memory_order_acquire))
+            return;
         attachListeners();
         restoreIfAvailable();
         dirty_.store(false, std::memory_order_release);
@@ -75,12 +80,12 @@ public:
     // Call as the first line of ~AudioProcessor() while all processor state is still valid.
     void shutdown()
     {
-        if (shutDown_)
+        if (isDestroyed_.exchange(true, std::memory_order_acq_rel))
             return;
-        shutDown_ = true;
         stopTimer();
-        flushIfDirty();
         detachListeners();
+        if (dirty_.load(std::memory_order_acquire))
+            writeSnapshotIfPermitted();
     }
 
     ScopedSuppression suppressMarkingDirty() noexcept
@@ -91,7 +96,7 @@ public:
     // Lock-free and allocation-free: safe to call from UI or audio threads.
     void markDirty() noexcept
     {
-        if (!enabled_.load(std::memory_order_relaxed))
+        if (!isActive())
             return;
         if (suppressDepth_.load(std::memory_order_acquire) > 0)
             return;
@@ -133,7 +138,7 @@ public:
 
     bool restoreIfAvailable()
     {
-        if (!enabled_.load(std::memory_order_relaxed))
+        if (!isActive())
             return false;
 
         const auto file = storageFile();
@@ -157,7 +162,7 @@ public:
 
         restoredFromDisk_ = true;
         restoredFileTimeMs_ = modTimeMs;
-        standaloneInitReloadPending_ = (processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone);
+        standaloneInitReloadPending_ = isStandalone(processor_);
         dirty_.store(false, std::memory_order_release);
         lastObservedGen_ = changeGeneration_.load(std::memory_order_acquire);
         return true;
@@ -165,16 +170,69 @@ public:
 
     void flushIfDirty()
     {
-        if (!enabled_.load(std::memory_order_relaxed))
+        if (!isActive() || !dirty_.load(std::memory_order_acquire))
             return;
-        if (!dirty_.load(std::memory_order_acquire))
-            return;
-        saveNow();
+        writeSnapshotIfPermitted();
     }
 
     void saveNow()
     {
-        if (!enabled_.load(std::memory_order_relaxed))
+        if (!isActive())
+            return;
+        writeSnapshotIfPermitted();
+    }
+
+    juce::File storageFile() const
+    {
+        if (overrideFile_ != juce::File())
+            return overrideFile_;
+        const juce::String fileName =
+            isStandalone(processor_) ? "last-state-standalone.bin" : "last-state-plugin.bin";
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile(pluginFolderName_)
+            .getChildFile(fileName);
+    }
+
+    // Isolated testing helper: enables persistence against a caller-supplied temp file
+    // without ever touching the user's real AppData directory.
+    void enableForTesting(const juce::File &file)
+    {
+        if (isDestroyed_.load(std::memory_order_acquire))
+            return;
+        stopTimer();
+        overrideFile_ = file;
+        enabled_.store(true, std::memory_order_release);
+        initialized_ = true;
+        attachListeners();
+        restoreIfAvailable();
+        dirty_.store(false, std::memory_order_release);
+        lastObservedGen_ = changeGeneration_.load(std::memory_order_acquire);
+        pendingTicks_ = 0;
+    }
+
+    bool isDirty() const noexcept { return dirty_.load(std::memory_order_acquire); }
+
+private:
+    static bool isStandalone(const juce::AudioProcessor &processor) noexcept
+    {
+        return processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone;
+    }
+
+    static bool canSaveOnCurrentThread() noexcept
+    {
+        auto *mm = juce::MessageManager::getInstanceWithoutCreating();
+        return mm == nullptr || mm->isThisTheMessageThread();
+    }
+
+    bool isActive() const noexcept
+    {
+        return !isDestroyed_.load(std::memory_order_acquire)
+               && enabled_.load(std::memory_order_acquire);
+    }
+
+    void writeSnapshotIfPermitted()
+    {
+        if (!enabled_.load(std::memory_order_acquire) || !canSaveOnCurrentThread())
             return;
         const uint64_t genBefore = changeGeneration_.load(std::memory_order_acquire);
         juce::MemoryBlock data;
@@ -200,38 +258,6 @@ public:
             dirty_.store(false, std::memory_order_release);
     }
 
-    juce::File storageFile() const
-    {
-        if (overrideFile_ != juce::File())
-            return overrideFile_;
-        const juce::String fileName =
-            (processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
-                ? "last-state-standalone.bin"
-                : "last-state-plugin.bin";
-        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile(pluginFolderName_)
-            .getChildFile(fileName);
-    }
-
-    // Isolated testing helper: enables persistence against a caller-supplied temp file
-    // without ever touching the user's real AppData directory.
-    void enableForTesting(const juce::File &file)
-    {
-        stopTimer();
-        overrideFile_ = file;
-        enabled_.store(true, std::memory_order_release);
-        if (!initialized_) {
-            initialized_ = true;
-            attachListeners();
-        }
-        restoreIfAvailable();
-        dirty_.store(false, std::memory_order_release);
-        lastObservedGen_ = changeGeneration_.load(std::memory_order_acquire);
-    }
-
-    bool isDirty() const noexcept { return dirty_.load(std::memory_order_acquire); }
-
-private:
     static bool isPluginHelperProcess()
     {
         const auto exe = juce::File::getSpecialLocation(juce::File::hostApplicationPath)
@@ -284,10 +310,10 @@ private:
 
     void startAutosaveTimerIfNeeded()
     {
-        if (!enabled_.load(std::memory_order_relaxed))
+        if (!isActive())
             return;
         if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
-            startTimer(400);
+            startTimer(kAutosaveIntervalMs);
     }
 
     void parameterValueChanged(int, float) override { markDirty(); }
@@ -302,7 +328,7 @@ private:
 
     void timerCallback() override
     {
-        if (!enabled_.load(std::memory_order_relaxed))
+        if (!isActive() || !canSaveOnCurrentThread())
             return;
         if (!dirty_.load(std::memory_order_acquire)) {
             pendingTicks_ = 0;
@@ -311,7 +337,7 @@ private:
         const uint64_t gen = changeGeneration_.load(std::memory_order_acquire);
         if (gen != lastObservedGen_) {
             lastObservedGen_ = gen;
-            if (++pendingTicks_ < 5)
+            if (++pendingTicks_ < kMaxDebounceTicks)
                 return;
         }
         saveNow();
@@ -324,6 +350,7 @@ private:
 
     std::atomic<bool> enabled_{false};
     std::atomic<bool> dirty_{false};
+    std::atomic<bool> isDestroyed_{false};
     std::atomic<int> suppressDepth_{0};
     std::atomic<uint64_t> changeGeneration_{0};
 
@@ -332,7 +359,6 @@ private:
     int64_t restoredFileTimeMs_ = 0;
     bool initialized_ = false;
     bool listenersAttached_ = false;
-    bool shutDown_ = false;
     bool inStartupRestore_ = false;
     bool restoredFromDisk_ = false;
     bool standaloneInitReloadPending_ = false;

@@ -7,6 +7,7 @@
 #include "ui/Qs61Panel.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <cstdint>
 #include <memory>
 
 class AlesisQs61Editor : public juce::AudioProcessorEditor,
@@ -41,6 +42,8 @@ private:
     void timerCallback() override;
     void applyAspectAndSize(int preferredWidth);
     void applyUiPreferences(const suite::ExtendedSettings& s);
+    void importOrLoadFile(const juce::File& file);
+    void scheduleAutoAudition();
     void releaseAllQwertyNotes();
     void togglePatchBrowserOverlay();
     void toggleExtendedSettingsOverlay();
@@ -60,6 +63,7 @@ private:
     bool showHoverBar_ = true;
     bool dragHover_ = false;
     std::array<bool, 128> qwertyDown_{};
+    std::uint64_t auditionSeq_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlesisQs61Editor)
 };

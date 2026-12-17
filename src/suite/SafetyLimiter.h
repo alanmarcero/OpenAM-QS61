@@ -27,6 +27,7 @@ public:
     static constexpr int kLookaheadSamples = 64;
     static constexpr int kRingSize = 128; // power of two > kLookaheadSamples
     static constexpr int kRingMask = kRingSize - 1;
+    static constexpr float kSoftKneeRatio = 0.5f; // -6 dB below ceiling
 
     void prepare(double sampleRate) noexcept
     {
@@ -116,8 +117,9 @@ public:
         prevMode_ = activeMode;
         const float targetGain = targetMasterGain();
         const float ceilingLin = std::pow(10.0f, ceilingDb_.load(std::memory_order_relaxed) * 0.05f);
-        const float invCeiling = 1.0f / std::max(0.05f, ceilingLin);
-        const float softLinearThresh = 1e-5f * ceilingLin;
+        const float softLinearThresh = kSoftKneeRatio * ceilingLin;
+        const float softKneeWidth = std::max(1e-6f, ceilingLin - softLinearThresh);
+        const float invSoftKneeWidth = 1.0f / softKneeWidth;
 
         float maxGr = 1.0f;
         float blkPeakL = 0.0f;
@@ -131,13 +133,11 @@ public:
 
             float g = 1.0f;
             if (activeMode == Mode::SoftClip) {
-                const float inPeak = std::max(std::abs(l), std::abs(r));
-                if (inPeak > softLinearThresh) {
-                    l = ceilingLin * std::tanh(l * invCeiling);
-                    r = stereo ? (ceilingLin * std::tanh(r * invCeiling)) : l;
-                    const float outPeak = std::max(std::abs(l), std::abs(r));
-                    if (inPeak > 1e-6f)
-                        g = std::min(1.0f, outPeak / inPeak);
+                const float peak = std::max(std::fabs(l), std::fabs(r));
+                g = softClipGain(peak, softLinearThresh, softKneeWidth, invSoftKneeWidth);
+                if (g < 1.0f) {
+                    l = std::clamp(l * g, -ceilingLin, ceilingLin);
+                    r = stereo ? std::clamp(r * g, -ceilingLin, ceilingLin) : l;
                 }
             } else if (activeMode == Mode::Brickwall) {
                 const float peak = std::max(std::abs(l), std::abs(r));
@@ -191,6 +191,16 @@ public:
     }
 
 private:
+    // Stereo-linked C1-continuous linear-to-tanh soft-knee gain (1.0 below thresh, asymptotic to ceiling).
+    static float softClipGain(float peak, float thresh, float kneeWidth, float invKneeWidth) noexcept
+    {
+        if (peak <= thresh || peak <= 0.0f)
+            return 1.0f;
+        const float over = (peak - thresh) * invKneeWidth;
+        const float out = thresh + kneeWidth * std::tanh(over);
+        return std::min(1.0f, out / peak);
+    }
+
     static float sanitize(float x) noexcept
     {
         return std::isfinite(x) ? std::clamp(x, -16.0f, 16.0f) : 0.0f;

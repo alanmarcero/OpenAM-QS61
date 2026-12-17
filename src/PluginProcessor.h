@@ -10,13 +10,17 @@
 #include "suite/MidiOutFramer.h"
 #include "suite/ParameterUndo.h"
 #include "suite/PatchBankManager.h"
+#include "suite/PostFxRack.h"
 #include "suite/SafetyLimiter.h"
 #include "suite/StandaloneAudioBridge.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -49,6 +53,38 @@ public:
         std::string statusText;
         std::string romFileName;
         std::string sromFileName;
+    };
+
+    // Band-limited polyphase Kaiser-windowed sinc FIR resampler (pure, zero RT allocs after construction).
+    struct PolyphaseResampler {
+        static constexpr int kMaxTaps = 64;
+        static constexpr int kPhases = 128;
+        static constexpr double kDefaultBeta = 8.5;
+
+        int taps = 48;
+        double cutoff = 0.45;
+        double phase = 0.0;
+        std::vector<float> kernel;
+        std::array<float, kMaxTaps> histL{};
+        std::array<float, kMaxTaps> histR{};
+        std::array<float, kMaxTaps> dryHistL{};
+        std::array<float, kMaxTaps> dryHistR{};
+        std::array<float, kMaxTaps> wetHistL{};
+        std::array<float, kMaxTaps> wetHistR{};
+        bool dryHistValid = false;
+        bool wetHistValid = false;
+
+        PolyphaseResampler();
+
+        static int tapsForQuality(int quality) noexcept;
+        static double besselI0(double x) noexcept;
+        static double computeCutoff(double srcRate, double dstRate) noexcept;
+        void buildKernel(double srcRate, double dstRate, int numTaps, double beta = kDefaultBeta) noexcept;
+        void resetState() noexcept;
+        void clearDryHistory() noexcept;
+        void clearWetHistory() noexcept;
+        float interpolate(const float* src, int idx, float frac) const noexcept;
+        int processMono(const float* in, int inFrames, float* out, int maxOutFrames, double step) const noexcept;
     };
 
     AlesisQs61Processor();
@@ -93,10 +129,11 @@ public:
     void uiReset(bool coldReset = false);
     void allNotesOff();
 
-    // ROM, Sample ROM & Virtual QCard file management (supports .bin, .rom, .zip)
+    // ROM, Sample ROM & Virtual QCard file management (supports .bin, .rom, .img, .zip)
     bool loadFirmwareFile(const juce::File& file, bool preserveSram = false);
     bool loadSampleRomFile(const juce::File& file);
     bool loadQCardFile(const juce::File& file);
+    static bool isSampleRomArchive(const juce::File& file);
     void autoDiscoverRoms();
 
     UiSnapshot getUiSnapshot(bool includeDisasm = false) const;
@@ -218,29 +255,75 @@ private:
 
     struct TimedButton { qs61::ButtonId id = qs61::ButtonId::NUM_0; int remaining48k = 0; bool active = false; };
     struct TimedNoteOff { int midiNote = 60; int remaining48k = 0; bool active = false; };
+    struct ActiveNote {
+        uint8_t channel = 0;
+        uint8_t rawNote = 0;
+        uint8_t mappedNote = 0;
+        uint8_t velocity = 0;
+        uint64_t seq = 0;
+    };
+
+    static constexpr size_t kNumParams = 9;
+    static constexpr size_t kMidiOutFifoCap = 65536;
+    static constexpr size_t kPendingMidiFifoCap = 8192;
+    static constexpr size_t kMaxTrackedNotes = 128;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
     void timerCallback() override;
 
+    bool pushUiCmd(const UiCmd& cmd);
+    void setCurrentBankAndProgram(int bankMsb, int program);
+    void setNeutralPanelControlsLocked() noexcept;
+    void applySingleParamLocked(size_t index, float value) noexcept;
     void syncPanelFromParametersLocked();
     void syncApvtsAndMidiCcRtLocked();
     void syncChangedApvtsRtLocked();
+    void clearChannelNotesLocked(uint8_t ch0) noexcept;
+    void clearAllNotesLocked() noexcept;
+    void silenceVoicesLocked() noexcept;
+    void sendAllChannelsPanicLocked();
+    void sendMidiIfLoadedLocked(const uint8_t* bytes, size_t len);
+    void resetBoardRuntimeStateLocked(bool resetProgram) noexcept;
+    void installExternalSampleRomLocked(std::shared_ptr<const std::vector<uint8_t>> sharedBytes);
+    size_t pickVoiceStealVictimLocked(uint8_t ch0, suite::VoiceStealPriority mode) const noexcept;
     void drainUiCommandsLocked();
-    void pumpScheduledEventsLocked(int num48kFrames);
+    void queuePendingMidi(const juce::MidiBuffer& midiMessages) noexcept;
+    void drainPendingMidiLocked(const suite::RtSettings& rt);
+    void pumpScheduledEventsLocked(int numNativeFrames);
+    void handleNoteOnLocked(uint8_t ch0, int rawNote, int velocity, const suite::RtSettings& rt);
+    void handleNoteOffLocked(uint8_t ch0, int rawNote, int relVel, const suite::RtSettings& rt);
+    void handleRawMidiEventLocked(const uint8_t* raw, int sz, const suite::RtSettings& rt);
     void handleMidiEventLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt);
-    void pumpHostClockLocked(int numSamples);
+    double pumpHostClockStartStopLocked();
+    void renderWithHostClockLocked(float* mainL, float* mainR,
+                                   float* dryL, float* dryR,
+                                   float* wetL, float* wetR,
+                                   int startSample, int numFrames,
+                                   const suite::RtSettings& rt, double clocksPerSample);
+    void renderResampledChunkLocked(float* mL, float* mR,
+                                    float* dL, float* dR,
+                                    float* wL, float* wR,
+                                    int numFrames, double step,
+                                    const suite::RtSettings& rt);
     void renderSubBlockLocked(float* mainL, float* mainR,
                               float* dryL, float* dryR,
                               float* wetL, float* wetR,
-                              int startSample, int numFrames);
+                              int startSample, int numFrames,
+                              const suite::RtSettings& rt);
+    void applyAuxMasterGain(float* dryL, float* dryR, float* wetL, float* wetR,
+                            int numSamples, float masterVolumeDb) noexcept;
     void emitOutgoingMidi(juce::MidiBuffer& midiMessages);
     void publishUiSnapshotLocked();
+    void refreshProgramNameCache(const std::array<std::array<std::string, 128>, 5>& names, bool hasRom);
+    void restoreApvtsWithMasterLock(const juce::ValueTree& paramsTree, bool prevLock,
+                                    bool hasPrevMasterVol, float prevMasterVolNorm);
 
     juce::MemoryBlock capturePatchStateBlock();
     void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
     void updateLatencyOnMessageThread();
-    static bool extractRomBytes(const juce::File& file, std::vector<uint8_t>& out, size_t minSize, juce::String& outName);
+    static bool extractRomBytes(const juce::File& file, std::vector<uint8_t>& out, size_t minSize,
+                                juce::String& outName, size_t maxSize = std::numeric_limits<size_t>::max());
     void saveRememberedPaths();
     void loadRememberedPaths(juce::File& outFw, juce::File& outSrom, juce::File& outQcard) const;
 
@@ -256,9 +339,14 @@ private:
     std::string qcardFileName_;
     std::string romSha256_;
     std::string romCrc32_;
+    std::shared_ptr<const std::vector<uint8_t>> cachedSromBytes_;
+    bool cachedSromLittleEndian_ = false;
+    bool sromEndiannessVerified_ = false;
 
     double hostSampleRate_ = 48000.0;
-    double resampPhase_ = 0.0;
+    bool wasResampBypassed_ = true;
+    bool wasPostFxEnabled_ = false;
+    PolyphaseResampler resamp_;
     std::vector<float> buf48L_;
     std::vector<float> buf48R_;
     std::vector<float> dry48L_;
@@ -266,21 +354,29 @@ private:
     std::vector<float> wet48L_;
     std::vector<float> wet48R_;
     std::vector<float> monoScratchR_;
-    std::array<float, 4> histL_{};
-    std::array<float, 4> histR_{};
-    std::array<float, 4> dryHistL_{};
-    std::array<float, 4> dryHistR_{};
-    std::array<float, 4> wetHistL_{};
-    std::array<float, 4> wetHistR_{};
+    uint32_t ditherRng_ = 0x12345678u;
+    double driftPhase_ = 0.0;
+    float auxMasterGainSmooth_ = 1.0f;
+    float auxGainSmoothCoeff_ = 0.995f;
+    int postBootSyncFrames_ = 0;
 
     // Audio-thread fixed-capacity timed actions (zero heap allocs!)
     std::array<TimedButton, 32> timedButtons_{};
     std::array<TimedNoteOff, 64> timedNoteOffs_{};
+    std::array<ActiveNote, kMaxTrackedNotes> activeNotes_{};
+    size_t activeNoteCount_ = 0;
+    uint64_t noteSeq_ = 0;
+    std::array<std::array<int8_t, 128>, 16> heldMappedNote_{};
+    std::array<uint16_t, 61> midiKeyChanMask_{};
 
-    // Lock-free FIFOs & TripleBuffer
+    // Lock-free FIFOs & TripleBuffer (large rings heap-allocated to avoid stack overflow on MSVC)
+    std::mutex uiCmdPushMutex_;
     suite::SpscRing<UiCmd, 256> uiCmdFifo_;
-    suite::SpscRing<uint8_t, 4096> midiOutByteFifo_;
-    suite::MidiOutFramer<> midiOutFramer_;
+    std::unique_ptr<suite::SpscRing<uint8_t, kMidiOutFifoCap>> midiOutByteFifo_;
+    std::unique_ptr<suite::MidiOutFramer<kMidiOutFifoCap>> midiOutFramer_;
+    std::unique_ptr<suite::SpscRing<uint8_t, kPendingMidiFifoCap>> pendingMidiFifo_;
+    std::unique_ptr<suite::MidiOutFramer<kPendingMidiFifoCap>> pendingMidiInFramer_;
+    std::atomic<bool> clearPendingMidi_{ false };
     mutable suite::TripleBuffer<UiSnapshotPod> snapPodBuf_;
 
     std::array<bool, 61> uiKeys_{};
@@ -298,22 +394,33 @@ private:
     bool hostWasPlaying_ = false;
     double clockPhase_ = 0.0;
 
+    int pendingBankMsb_ = -1;
+    std::atomic<int> currentBank_{ 1 }; // 0=User, 1..3=Preset 1..3, 4=GenMIDI, 5=QCard
     std::atomic<int> currentProgram_{ 0 };
     std::atomic<bool> restoringState_{ false };
     std::atomic<bool> patchDirty_{ false };
     std::atomic<int> diskReloadCount_{ 0 };
     std::atomic<int> savedEditorW_{ 0 };
     std::atomic<int> savedEditorH_{ 0 };
+    std::atomic<uint32_t> dirtyParamMask_{ 0 };
+
+    mutable std::mutex nameCacheMutex_;
+    bool nameCacheHasRom_ = false;
+    std::array<std::array<std::string, 128>, 5> cachedBankNames_{};
 
     juce::AudioProcessorValueTreeState apvts_;
+    std::array<std::atomic<float>*, kNumParams> rawParams_{};
     MidiCcMapping midiCc_;
+    suite::PostFxRack postFx_;
     suite::SafetyLimiter safetyLimiter_;
     suite::ExtendedSettings extSettings_;
     suite::TripleBuffer<suite::RtSettings> rtSettingsBuf_;
+    // Used for global A4 reference tuning when an ODDSound MTS-ESP master is connected
+    // (QS6.1 firmware computes per-voice 12-TET intervals internally) and displayed in ExtendedSettingsDialog.
     suite::MtsEspClient mtsClient_;
     suite::PatchBankManager patchManager_;
     juce::File userBanksRoot_;
-    std::array<float, 9> lastRtParams_{};
+    std::array<float, kNumParams> lastRtParams_{};
     suite::StateUndoManager undo_;
     suite::AbCompareSlots abSlots_;
     juce::MemoryBlock lastSavedBlock_;
