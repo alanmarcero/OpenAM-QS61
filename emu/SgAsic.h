@@ -20,10 +20,12 @@ struct SgVoiceState {
     float filterZ1 = 0.0f;
     uint16_t ampTarget = 0;
     float ampCur = 0.0f;
-    uint8_t routeReg = 0x32; // 0x42: bits 6..4 = 7-pos stereo pan (0=L,3=C,6=R), bits 1..0 = ramp rate
-    uint8_t panReg = 0x00;   // 0x43: 8-bit FX bus send level (0..255)
+    uint8_t routeReg = 0x32; // 0x42: bit 7 = AUX (when pan < 7), bits 6..4 = pan (0..6, 7 = OUT=OFF), bits 3..2 = FX bus, bits 1..0 = ramp rate
+    uint8_t panReg = 0x00;   // 0x43: 8-bit pre-pan mono FX bus send level (0..255)
     bool isOneShot = false;
     bool hasLooped = false;
+    bool isAux = false;
+    uint8_t stealPolls = 0;
     float lastSample = 0.0f;
     const SynthWaveCacheEntry* cachedWave = nullptr;
     uint32_t cachedGen = 0;
@@ -83,13 +85,27 @@ public:
     SgAsicSnapshot snapshot() const;
 
 private:
+    struct DeclickRamp {
+        float value = 0.0f;
+        float step = 0.0f;
+        uint8_t samplesLeft = 0;
+    };
+
     uint32_t readLatch24() const;
     void writeLatch24(uint32_t val);
     uint16_t readLatch16() const;
+    double invPitchUnity() const noexcept;
+    uint32_t readVoiceRomWords(const SgVoiceState& v, uint32_t idx0) const;
+    void captureDeclickFraction(SgVoiceState& v, float fraction);
     void executeCommand(uint8_t cmd);
+    static void addDeclick(DeclickRamp& ramp, float delta) noexcept;
+    static float tickDeclick(DeclickRamp& ramp) noexcept;
     static void updateOneShotFlag(SgVoiceState& v);
 
     Qs61SoundRom& soundRom_;
+    DeclickRamp declickL_{};
+    DeclickRamp declickR_{};
+    std::array<DeclickRamp, 4> declickFx_{};
 };
 
 } // namespace qs61

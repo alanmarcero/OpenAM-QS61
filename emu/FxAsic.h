@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +14,7 @@ struct FxAsicSnapshot {
     bool muted = false;
     std::array<float, 4> busLevels{};
     float reverbMix = 0.35f;
-    float chorusMix = 0.28f;
+    float chorusMix = 0.0f;
     float delayMix = 0.22f;
 };
 
@@ -30,7 +31,7 @@ public:
     uint8_t configMode = 0;
     bool muted = false;
 
-    float chorusMix = 0.28f;
+    float chorusMix = 0.0f;
     float delayMix = 0.22f;
     float reverbMix = 0.35f;
     float fxWetScale = 1.0f; // User / DAW global FX wet multiplier (0..1.5)
@@ -47,6 +48,16 @@ public:
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
     void tickAudioFrame() { frameSyncBit ^= 1u; }
+    bool is44k1Mode() const { return pllDivider_ == 0x60u; }
+
+    void processSampleSplit(
+        float dryL, float dryR,
+        float s0L, float s0R,
+        float s1L, float s1R,
+        float s2L, float s2R,
+        float s3L, float s3R,
+        float& outL, float& outR,
+        float& wetOutL, float& wetOutR);
 
     void processSample(
         float dryL, float dryR,
@@ -59,24 +70,36 @@ public:
     FxAsicSnapshot snapshot() const;
 
 private:
+    struct QuadLfo {
+        double cosVal = 1.0;
+        double sinVal = 0.0;
+        double stepCos = 1.0;
+        double stepSin = 0.0;
+        uint32_t renormCtr = 0;
+
+        void setRateHz(double hz) noexcept;
+        void resetPhase() noexcept;
+        void advance() noexcept;
+    };
+
     struct CombFilter {
         std::vector<float> buf;
         int idx = 0;
         float lp = 0.0f;
-        float feedback = 0.78f;
-        float damp = 0.25f;
 
         explicit CombFilter(int size = 1) : buf(static_cast<size_t>(size), 0.0f) {}
         void reset() { std::fill(buf.begin(), buf.end(), 0.0f); idx = 0; lp = 0.0f; }
-        float process(float input, float fb) {
+        float readAndFilter(float damp, float& outLp) noexcept {
             const float out = buf[static_cast<size_t>(idx)];
             lp = out * (1.0f - damp) + lp * damp;
             if (lp > -1e-20f && lp < 1e-20f) lp = 0.0f;
-            float next = input + lp * fb;
+            outLp = lp;
+            return out;
+        }
+        void write(float next) noexcept {
             if (next > -1e-20f && next < 1e-20f) next = 0.0f;
             buf[static_cast<size_t>(idx)] = next;
             if (++idx >= static_cast<int>(buf.size())) idx = 0;
-            return out;
         }
     };
 
@@ -85,9 +108,9 @@ private:
         int idx = 0;
         float gain = 0.5f;
 
-        explicit AllpassFilter(int size = 1) : buf(static_cast<size_t>(size), 0.0f) {}
+        explicit AllpassFilter(int size = 1, float g = 0.5f) : buf(static_cast<size_t>(size), 0.0f), gain(g) {}
         void reset() { std::fill(buf.begin(), buf.end(), 0.0f); idx = 0; }
-        float process(float input) {
+        float process(float input) noexcept {
             const float delayed = buf[static_cast<size_t>(idx)];
             float v = input + delayed * gain;
             if (v > -1e-20f && v < 1e-20f) v = 0.0f;
@@ -97,21 +120,93 @@ private:
         }
     };
 
+    struct StereoReverb {
+        AllpassFilter inDiffL;
+        AllpassFilter inDiffR;
+        std::array<CombFilter, 4> combsL;
+        std::array<CombFilter, 4> combsR;
+        std::array<AllpassFilter, 2> allpassL;
+        std::array<AllpassFilter, 2> allpassR;
+
+        StereoReverb(
+            int diffL, int diffR,
+            const std::array<int, 4>& cL, const std::array<int, 4>& cR,
+            const std::array<int, 2>& aL, const std::array<int, 2>& aR);
+        void reset();
+        void process(float inL, float inR, float fb, float damp, float& outL, float& outR) noexcept;
+    };
+
+    struct ShelfEqChannel {
+        float loLp = 0.0f;
+        float hiLp = 0.0f;
+
+        void reset() noexcept { loLp = 0.0f; hiLp = 0.0f; }
+        float process(float x, float loPole, float loGain, float hiPole, float hiGain) noexcept;
+    };
+
+    void commitMicrocode(size_t slot);
+    void clearConfigAuxState();
+    void updateParamReg(uint8_t addr) noexcept;
+    void applyLfoParams() noexcept;
+    void syncFromMicrocode();
+    void decodeReverbParams(size_t revBase, bool readMix) noexcept;
+    void decodeEqParams(size_t eqBase) noexcept;
+    void decodeDelayTap(size_t slot, uint32_t baseAddr, int& outSamples, float& outFb) const noexcept;
+    void decodeDelayPair(size_t slot0, uint32_t base0, float mix0, size_t slot1, uint32_t base1, float mix1) noexcept;
+    void processChorus(float inL, float inR, float& outL, float& outR) noexcept;
+    void processDelay(float inL, float inR, float& outL, float& outR) noexcept;
+    void processLeslie(float inL, float inR, float& outL, float& outR) noexcept;
+    void routeConfig(
+        float s0L, float s0R, float s1L, float s1R,
+        float s2L, float s2R, float s3L, float s3R,
+        float& wetL, float& wetR) noexcept;
+
+    uint8_t dirtyMicrocodeBytes_ = 0;
+    uint8_t pllDivider_ = 0x6Du; // 0x6D = 48 kHz (default), 0x60 = 44.1 kHz
+    uint8_t paramAddr_ = 0;
+    std::array<uint16_t, 256> paramRegs_{};
+    std::array<uint16_t, 4> lfoRateReg_{};
+    std::array<uint16_t, 4> lfoDepthReg_{};
+    bool microcodeLoaded_ = false;
+    bool lfoWritten_ = false;
+
+    std::array<float, 4> busPitchMix_{};
+    std::array<float, 4> busDelayMix_{};
+    std::array<float, 4> busRevSend_{{ 0.50f, 0.25f, 1.0f, 0.50f }};
+    float chorusDepthSamples_ = 140.0f;
+    float reverbDamp_ = 0.25f;
+    float leslieMix_ = 0.70f;
+    float overdriveMix_ = 0.70f;
+    float overdriveDrive_ = 3.5f;
+    float eqLowPole_ = 0.985f;
+    float eqLowGain_ = 1.0f;
+    float eqHighPole_ = 0.78f;
+    float eqHighGain_ = 1.0f;
+
     std::array<float, 2048> chorusBufL_{};
     std::array<float, 2048> chorusBufR_{};
     int chorusIdx_ = 0;
-    double chorusCos_ = 1.0;
-    double chorusSin_ = 0.0;
-    uint32_t chorusRenormCtr_ = 0;
+    QuadLfo chorusLfo_;
+
+    std::array<float, 256> leslieHornBuf_{};
+    std::array<float, 256> leslieDrumBuf_{};
+    int leslieIdx_ = 0;
+    float leslieXoverLp_ = 0.0f;
+    QuadLfo leslieHornLfo_;
+    QuadLfo leslieDrumLfo_;
 
     std::vector<float> delayBufL_;
     std::vector<float> delayBufR_;
     int delayIdx_ = 0;
 
-    std::array<CombFilter, 4> combsL_;
-    std::array<CombFilter, 4> combsR_;
-    std::array<AllpassFilter, 2> allpassL_;
-    std::array<AllpassFilter, 2> allpassR_;
+    StereoReverb reverbA_;
+    StereoReverb reverbB_;
+    ShelfEqChannel eqL_;
+    ShelfEqChannel eqR_;
+
+    float wetPeakL_ = 0.0f;
+    float wetPeakR_ = 0.0f;
+    mutable bool fxClipLatched_ = false;
 };
 
 } // namespace qs61

@@ -7,7 +7,7 @@ All addresses, bit layouts, and ASIC protocols documented below were verified di
 - **CPU:** Hitachi **H8/510** (`HD6415108`) running in **Maximum Mode** (24-bit paged address space via `CP`, `DP`, `EP`, `TP`, `BR`).
 - **Master Crystal:** `20.000 MHz` (`10.000 MHz` internal $\phi$ clock).
 - **Audio Sample Rate:** `48,000 Hz` (`~208.333` $\phi$ cycles per sample).
-- **System Tick:** FRT1 (`0x00FEA0..0x00FEA9`) runs at $\phi / 4 = 2.5\text{ MHz}$ with `OCRA = 0x1388` (5000, 2 ms period = 500 Hz) and `OCRB = 0x09C4` (2500, 1 ms half-tick).
+- **System Tick:** FRT1 (`0x00FEA0..0x00FEA9`) runs at $\phi / 4 = 2.5\text{ MHz}$ with `OCRA = 0x1388` (5000, 2 ms period = 500 Hz, `CCLRA = 1`) and `OCRB = 0x09C4` (2500, 1 ms half-tick). Its `OCIA / OCIB` interrupts (`0x00A098`, demo/card sequencer) are normally masked (`IPRB = 0`); the main loop (`0x000746..0x000773`) polls FRT1 `TSR` (`0x00FEA1`) bit 5 (`OCFA`) to call `0x002B1A`.
 
 ## 2. 24-Bit Memory Map
 
@@ -29,7 +29,7 @@ All addresses, bit layouts, and ASIC protocols documented below were verified di
 | 0 | `0x00` | `0x0001F4` | Reset |
 | 2 / 3 / 4 / 8 | `0x08..0x20` | `0x007F2D..0x007F3C` | Invalid Instruction / Div-0 / TRAP / Address Error |
 | 32 | `0x80` | `0x001308` | `IRQ0` — Keyscan ASIC event FIFO |
-| 41 / 42 | `0xA4 / 0xA8` | `0x00A098` | `FRT1 OCIA / OCIB` — 2 ms / 1 ms synth control engine |
+| 41 / 42 | `0xA4 / 0xA8` | `0x00A098` | `FRT1 OCIA / OCIB` — Demo/card sequencer (normally masked by `IPRB = 0`; 2 ms synth tick `0x002B1A` is polled via FRT1 `TSR` bit 5 `OCFA` in `0x000746..0x000773`) |
 | 48 | `0xC0` | `0x007BE6` | 8-bit Timer `CMIA` |
 | 52 / 53 / 54 | `0xD0..0xD8` | `0x00119A / 11AB / 11F9` | `SCI0` — MIDI In/Out UART (31,250 bps) |
 | 56 / 57 / 58 | `0xE0..0xE8` | `0x00126F / 1280 / 12CE` | `SCI1` — Mac/PC Host Serial UART |
@@ -48,10 +48,10 @@ Port 6 (`P6DR @ 0x00FE8B`) bits `7:6` select the external analog mux channel on 
 
 | `P6[7:6]` | `ADDRA` (`0xFE90`) | `ADDRB` (`0xFE92`) | `ADDRD` (`0xFE96`) |
 |---|---|---|---|
-| `00` | Controller C Slider | Pitch Bend Wheel | Channel Aftertouch |
+| `00` | Controller C Slider | Pitch Bend Wheel | Pedal 1 (unmuxed, sampled on pass `00`) |
 | `01` | Controller A Slider | — | — |
 | `10` | Controller B Slider | Modulation Wheel | — |
-| `11` | Controller D / Edit Value Slider | Pedal 1 | — |
+| `11` | Controller D / Edit Value Slider | Channel Aftertouch (active-LOW) | — |
 
 ## 5. Custom Segmented HD44780 LCD Glass
 
@@ -100,10 +100,10 @@ Each waveform header occupies `8 + ((numKeyZones + 1) >> 1) + 6 * numKeyZones * 
 - Words `8 .. 8 + ((numKeyZones + 1) >> 1) - 1`: Key split upper MIDI bounds (packed bytes terminated by `0x80`)
 - Descriptor entries (6 words each):
   - `+0`: `(rootMidi << 8) | fineTune` (effective pitch root = `rootMidi + fineTune / 256.0`)
-  - `+1`: Normalization gain (`bits 7:2`) | `loopOffset[17:16]` (`bits 1:0`)
+  - `+1`: `(lpFine << 8)` (signed 8-bit loop fine-tune `bits 15:8`, added to 8.8 pitch once `pos >= loopStart` at `0x002FB9..0x002FBC`) | Normalization gain (`bits 7:2`) | `loopOffset[17:16]` (`bits 1:0`)
   - `+2`: `loopOffset[15:0]`
   - `+3`: `endAddr[15:0]`
-  - `+4`: `(softAttackFlag << 15) | (endAddr[22:16] << 8) | startAddr[22:16]`
+  - `+4`: `(softAttackFlag << 15) | (endAddr[22:16] << 8) | (negLoopFlag << 7) | startAddr[22:16]` (`bit 7` = subtract `loopOffset` from `startAddr` when set, `0x002EBD..0x002ED5`)
   - `+5`: `startAddr[15:0]`
 
 ## 9. Alesis FX ASIC (`0x00FFB0..0x00FFBF`)

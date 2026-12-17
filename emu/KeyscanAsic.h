@@ -3,7 +3,7 @@
 #include "H8510Intc.h"
 #include <algorithm>
 #include <array>
-#include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace qs61 {
@@ -26,10 +26,11 @@ public:
         intc_.setIrqPin(0, false);
     }
 
+    // QS6.1 61-key bed covers MIDI 36..96 (C2..C7); out-of-range notes are safely ignored.
     void keyDown(int midiNote, int velocity = 100) {
         const int keyIdx = midiNote - 36;
         if (keyIdx < 0 || keyIdx > 60) return;
-        const uint8_t travel = velocityToTravel(velocity);
+        const uint8_t travel = velocityToTravel(velocity, keyIdx);
         const uint16_t word = static_cast<uint16_t>((static_cast<uint16_t>(travel) << 8) | (keyIdx & 0x7F));
         pushWord(word);
     }
@@ -37,7 +38,7 @@ public:
     void keyUp(int midiNote, int releaseVelocity = 64) {
         const int keyIdx = midiNote - 36;
         if (keyIdx < 0 || keyIdx > 60) return;
-        const uint8_t travel = velocityToTravel(releaseVelocity);
+        const uint8_t travel = velocityToTravel(releaseVelocity, keyIdx);
         const uint16_t word = static_cast<uint16_t>((static_cast<uint16_t>(travel) << 8) | 0x80u | (keyIdx & 0x7F));
         pushWord(word);
     }
@@ -68,10 +69,26 @@ public:
     }
 
 private:
-    static uint8_t velocityToTravel(int velocity) {
+    // Invert firmware velocity LUT 0x090AC1 (logical 0x10AC1, @0x47C0 == 0) and subtract the
+    // per-key offset table 0x090CC7 (logical 0x10CC7: +2 on D, E, F#, A, B across all 61 keys).
+    // 0x090AC1 bottoms out at 13 (0x0D) at max travel 255, so vel 1..13 all emit 255.
+    static uint8_t velocityToTravel(int velocity, int keyIdx) {
+        static constexpr std::array<uint8_t, 128> kVelToTableIdx = {{
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 253,
+            252, 251, 250, 249, 176, 156, 143, 133, 125, 118, 113, 108, 104, 100,  96,  93,
+             90,  87,  85,  83,  81,  79,  76,  74,  72,  71,  68,  67,  65,  64,  62,  61,
+             59,  58,  57,  56,  54,  53,  52,  51,  50,  49,  48,  47,  46,  45,  44,  43,
+             42,  41,  41,  40,  39,  38,  37,  37,  36,  35,  35,  34,  33,  32,  32,  31,
+             31,  30,  29,  29,  28,  27,  27,  26,  26,  25,  25,  24,  24,  23,  22,  22,
+             21,  21,  20,  20,  19,  19,  18,  18,  17,  17,  16,  16,  15,  15,  15,  14,
+             14,  13,  13,  12,  12,  12,  11,  11,  11,  10,  10,   9,   9,   9,   7,   0
+        }};
+        constexpr uint16_t kOffsetKeyMask = 0x0A54u; // Semitones 2, 4, 6, 9, 11 (D, E, F#, A, B)
         const int v = std::clamp(velocity, 1, 127);
-        const int t = static_cast<int>(std::lround(((127.0 - v) / 126.0) * 200.0));
-        return static_cast<uint8_t>(std::clamp(t, 0, 255));
+        if (v <= 13) return 255u;
+        const int keyOffset = ((kOffsetKeyMask >> (keyIdx % 12)) & 1u) != 0u ? 2 : 0;
+        const int idx = static_cast<int>(kVelToTableIdx[static_cast<std::size_t>(v)]);
+        return static_cast<uint8_t>(std::clamp(idx - keyOffset, 0, 255));
     }
 
     void pushWord(uint16_t word) {
