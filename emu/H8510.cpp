@@ -1145,7 +1145,7 @@ int H8510Cpu::execBitOp(int kind, int bitVal, bool w) {
         else if (kind == 2) writeEa16(static_cast<uint16_t>(v ^ mask));
     } else {
         const uint8_t v = readEa8();
-        const uint8_t m8 = static_cast<uint8_t>(mask & 0xFF);
+        const uint8_t m8 = static_cast<uint8_t>(1u << (bitVal & 7));
         if (v & m8) sr &= static_cast<uint16_t>(~kSrZ);
         else sr |= kSrZ;
         if (kind == 0) writeEa8(static_cast<uint8_t>(v | m8));
