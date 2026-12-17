@@ -149,6 +149,18 @@ void testBitOpsAndScbLoop() {
     for (int i = 0; i < 16; ++i) cpu.step();
     EXPECT_EQ(cpu.r[0], 20u);
     EXPECT_EQ(cpu.r[1], 0xFFFFu);
+
+    // Byte bit-ops wrap bit number modulo 8 (H8/500 lower 3 bits), not mask 1<<(n&15) to 0
+    bus.loadProgram(0x0240, {
+        0x50, 0x00,             // MOV.B #0, R0
+        0x5A, 0x00, 0x08,       // MOV.W #8, R2 (8 & 7 == 0)
+        0xA0, 0x4A,             // BSET.B R2, R0 -> 0x01
+        0xA0, 0xCB,             // BSET.B #11, R0 -> 0x01 | 0x08 = 0x09 (11 & 7 == 3)
+        0xA0, 0x5A,             // BCLR.B R2, R0 -> 0x08
+    });
+    cpu.cp = 0; cpu.pc = 0x0240; cpu.r[0] = 0x1200;
+    for (int i = 0; i < 5; ++i) cpu.step();
+    EXPECT_EQ(cpu.r[0], 0x1208u);
 }
 
 void testFrt1Interrupt() {
