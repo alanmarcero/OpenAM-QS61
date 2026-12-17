@@ -54,6 +54,7 @@ public:
     int32_t lastIllegalPc = -1;
 
     H8510Cpu(MemoryBus& bus, H8510Intc& intc);
+    void setFastMemory(const uint8_t* rom512k, uint8_t* sram128k) noexcept { fastRom_ = rom512k; fastSram_ = sram128k; }
     void reset();
     uint32_t pc24() const { return ((static_cast<uint32_t>(cp) << 16) | pc) & 0xFFFFFFu; }
     CpuSnapshot snapshot() const;
@@ -64,6 +65,51 @@ private:
     void r8w(int n, uint8_t v) { r[n & 7] = static_cast<uint16_t>((r[n & 7] & 0xFF00) | v); }
     uint16_t r16r(int n) const { return r[n & 7]; }
     void r16w(int n, uint16_t v) { r[n & 7] = v; }
+
+    inline uint8_t read8Fast(uint32_t addr) {
+        addr &= 0xFFFFFFu;
+        if (fastRom_) {
+            if (addr < 0x100000u) {
+                if (addr - 0x00FE80u > 0x17Fu) return fastRom_[addr & 0x7FFFFu];
+                return bus_.read8(addr);
+            }
+            if (addr < 0x120000u) return fastSram_[addr - 0x100000u];
+            return 0xFF;
+        }
+        return bus_.read8(addr);
+    }
+    inline void write8Fast(uint32_t addr, uint8_t val) {
+        addr &= 0xFFFFFFu;
+        if (fastSram_ && addr >= 0x100000u && addr < 0x120000u) {
+            fastSram_[addr - 0x100000u] = val;
+            return;
+        }
+        bus_.write8(addr, val);
+    }
+    inline uint16_t read16Fast(uint32_t addr) {
+        addr &= 0xFFFFFFu;
+        if (fastRom_) {
+            if (addr < 0x00FE7Fu || (addr >= 0x010000u && addr < 0x0FFFFFu)) {
+                return static_cast<uint16_t>((static_cast<uint16_t>(fastRom_[addr & 0x7FFFFu]) << 8)
+                                             | fastRom_[(addr + 1u) & 0x7FFFFu]);
+            }
+            if (addr >= 0x100000u && addr < 0x11FFFFu) {
+                const uint32_t off = addr - 0x100000u;
+                return static_cast<uint16_t>((static_cast<uint16_t>(fastSram_[off]) << 8) | fastSram_[off + 1u]);
+            }
+        }
+        return bus_.read16(addr);
+    }
+    inline void write16Fast(uint32_t addr, uint16_t val) {
+        addr &= 0xFFFFFFu;
+        if (fastSram_ && addr >= 0x100000u && addr < 0x11FFFFu) {
+            const uint32_t off = addr - 0x100000u;
+            fastSram_[off] = static_cast<uint8_t>(val >> 8);
+            fastSram_[off + 1u] = static_cast<uint8_t>(val & 0xFFu);
+            return;
+        }
+        bus_.write16(addr, val);
+    }
 
     uint8_t fetch8();
     uint16_t fetch16();
@@ -106,6 +152,8 @@ private:
     bool noIrqNext_ = false;
     MemoryBus& bus_;
     H8510Intc& intc_;
+    const uint8_t* fastRom_ = nullptr;
+    uint8_t* fastSram_ = nullptr;
 
     uint8_t eaByte_ = 0;
     uint16_t eaDisp_ = 0;

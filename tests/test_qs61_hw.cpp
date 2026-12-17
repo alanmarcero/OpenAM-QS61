@@ -488,6 +488,27 @@ int main() {
             std::printf("[LoopWrap] maxD2=%.5f ratio=%.2fx\n", maxD2, ratio);
             EXPECT_TRUE(ratio < 5.0);
         }
+
+        // FxAsic::clearAudioState clears delay/reverb/chorus tails while preserving registers and mix settings
+        {
+            qs61::AlesisFxAsic fx;
+            fx.reverbMix = 0.72f;
+            fx.write8(0x0C, 0x40u); // unmuted
+            fx.regs[0x03] = 0x5Au;
+            float oL = 0.0f, oR = 0.0f;
+            for (int i = 0; i < 4000; ++i) {
+                const float imp = (i < 64) ? 0.8f : 0.0f;
+                fx.processSample(0.0f, 0.0f, imp, imp, imp, imp, imp, imp, 0.0f, 0.0f, oL, oR);
+            }
+            fx.clearAudioState();
+            float maxAfter = 0.0f;
+            for (int i = 0; i < 4000; ++i) {
+                fx.processSample(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, oL, oR);
+                maxAfter = std::max(maxAfter, std::max(std::fabs(oL), std::fabs(oR)));
+            }
+            EXPECT_TRUE(maxAfter == 0.0f);
+            EXPECT_TRUE(!fx.muted && fx.regs[0x03] == 0x5Au && std::fabs(fx.reverbMix - 0.72f) < 1e-6f);
+        }
     }
 
     if (gFailures == 0) {

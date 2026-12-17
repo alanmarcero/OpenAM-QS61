@@ -43,6 +43,7 @@ public:
 
     AlesisFxAsic();
     void reset();
+    void clearAudioState();
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
     void tickAudioFrame() { frameSyncBit ^= 1u; }

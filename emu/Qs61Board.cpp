@@ -23,6 +23,7 @@ Qs61Board::Qs61Board()
       keyscan(periph.intc),
       cpu(*this, periph.intc) {
     soundRom.hintCategory.reserve(40);
+    cpu.setFastMemory(rom.data(), sram.data());
 }
 
 RomLoadInfo Qs61Board::loadRom(const uint8_t* rawBytes, size_t len, bool preserveSram) {
@@ -164,7 +165,7 @@ int Qs61Board::runCycles(int cycles) {
     int ran = 0;
     while (ran < cycles) {
         const int c = cpu.step();
-        periph.step(c);
+        periph.stepFast(c);
         ran += c;
     }
     return ran;
@@ -225,7 +226,7 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
         if ((f & (kBatch - 1)) == 0) {
             const int subLen = std::min(kBatch, numFrames - f);
             cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
-            const int toRun = static_cast<int>(std::floor(cycleRemainder_));
+            const int toRun = (cycleRemainder_ >= 1.0) ? static_cast<int>(cycleRemainder_) : 0;
             if (toRun > 0)
                 cycleRemainder_ -= static_cast<double>(runCycles(toRun));
         }
@@ -257,7 +258,7 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
         if ((f & (kBatch - 1)) == 0) {
             const int subLen = std::min(kBatch, numFrames - f);
             cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
-            const int toRun = static_cast<int>(std::floor(cycleRemainder_));
+            const int toRun = (cycleRemainder_ >= 1.0) ? static_cast<int>(cycleRemainder_) : 0;
             if (toRun > 0)
                 cycleRemainder_ -= static_cast<double>(runCycles(toRun));
         }
