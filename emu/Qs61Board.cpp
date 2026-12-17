@@ -159,14 +159,15 @@ void Qs61Board::write16(uint32_t addr, uint16_t val) {
     write8((addr + 1u) & 0xFFFFFFu, static_cast<uint8_t>(val & 0xFFu));
 }
 
-void Qs61Board::runCycles(int cycles) {
-    if (!romLoaded) return;
-    int remaining = cycles;
-    while (remaining > 0) {
+int Qs61Board::runCycles(int cycles) {
+    if (!romLoaded || cycles <= 0) return 0;
+    int ran = 0;
+    while (ran < cycles) {
         const int c = cpu.step();
         periph.step(c);
-        remaining -= c;
+        ran += c;
     }
+    return ran;
 }
 
 void Qs61Board::runMs(double ms) {
@@ -225,8 +226,8 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
             const int subLen = std::min(kBatch, numFrames - f);
             cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
             const int toRun = static_cast<int>(std::floor(cycleRemainder_));
-            cycleRemainder_ -= static_cast<double>(toRun);
-            runCycles(toRun);
+            if (toRun > 0)
+                cycleRemainder_ -= static_cast<double>(runCycles(toRun));
         }
         fxAsic.tickAudioFrame();
         float L = 0.0f, R = 0.0f, dL = 0.0f, dR = 0.0f, wL = 0.0f, wR = 0.0f;
@@ -257,8 +258,8 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
             const int subLen = std::min(kBatch, numFrames - f);
             cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
             const int toRun = static_cast<int>(std::floor(cycleRemainder_));
-            cycleRemainder_ -= static_cast<double>(toRun);
-            runCycles(toRun);
+            if (toRun > 0)
+                cycleRemainder_ -= static_cast<double>(runCycles(toRun));
         }
         fxAsic.tickAudioFrame();
         sgAsic.renderSample(fxAsic, panel.masterVolume, outStereo[f * 2], outStereo[f * 2 + 1]);
