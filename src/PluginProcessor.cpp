@@ -468,6 +468,21 @@ void AlesisQs61Processor::updateLatencyOnMessageThread() {
 
 void AlesisQs61Processor::releaseResources() {}
 
+void AlesisQs61Processor::reset() {
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    for (auto& tn : timedNoteOffs_) tn.active = false;
+    uiKeys_.fill(false);
+    midiKeys_.fill(false);
+    midiCc_.clearPerformance();
+    histL_.fill(0.0f);
+    histR_.fill(0.0f);
+    resampPhase_ = 0.0;
+    if (board_.romLoaded) {
+        const uint8_t panicBytes[9] = { 0xB0, 64, 0, 0xB0, 120, 0, 0xB0, 123, 0 };
+        board_.sendMidi(panicBytes, 9);
+    }
+}
+
 bool AlesisQs61Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) {
         return false;

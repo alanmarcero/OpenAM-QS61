@@ -89,7 +89,7 @@ public:
     void write16(uint32_t addr, uint16_t val) override;
 
     // Execution & Audio
-    void runCycles(int cycles);
+    int runCycles(int cycles);
     void runMs(double ms);
     void renderAudio48k(float* outL, float* outR, int numFrames);
     void renderAudioMulti48k(float* mainL, float* mainR,
