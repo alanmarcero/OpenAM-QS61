@@ -5,7 +5,21 @@
 namespace qs61 {
 
 namespace {
-constexpr float kTwoPi = 6.28318530717958647692f;
+constexpr double kTwoPi = 6.28318530717958647692;
+constexpr double kChorusStep = (kTwoPi * 0.65) / 48000.0;
+
+inline float fastTanh(float x) noexcept {
+    const float a = std::fabs(x);
+    if (a <= 1e-5f) return x;
+    if (a <= 2.5f) {
+        const double xd = static_cast<double>(x);
+        const double x2 = xd * xd;
+        return static_cast<float>(xd * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)))
+                                     / (135135.0 + x2 * (62370.0 + x2 * (3150.0 + 28.0 * x2))));
+    }
+    if (a >= 10.0f) return (x > 0.0f) ? 1.0f : -1.0f;
+    return std::tanh(x);
+}
 }
 
 AlesisFxAsic::AlesisFxAsic()
@@ -26,7 +40,9 @@ void AlesisFxAsic::reset() {
     configMode = 0;
     muted = false;
     clearAudioState();
-    chorusPhase_ = 0.0f;
+    chorusCos_ = 1.0;
+    chorusSin_ = 0.0;
+    chorusRenormCtr_ = 0;
 }
 
 void AlesisFxAsic::clearAudioState() {
@@ -90,8 +106,17 @@ void AlesisFxAsic::processSample(
     // 1. Bus 0: Modulated Stereo Chorus (4-point cubic fractional delay eliminates zipper stepping)
     chorusBufL_[static_cast<size_t>(chorusIdx_)] = send0L;
     chorusBufR_[static_cast<size_t>(chorusIdx_)] = send0R;
-    chorusPhase_ += (kTwoPi * 0.65f) / 48000.0f;
-    if (chorusPhase_ > kTwoPi) chorusPhase_ -= kTwoPi;
+    static const double kStepCos = std::cos(kChorusStep);
+    static const double kStepSin = std::sin(kChorusStep);
+    const double nextCos = chorusCos_ * kStepCos - chorusSin_ * kStepSin;
+    const double nextSin = chorusSin_ * kStepCos + chorusCos_ * kStepSin;
+    chorusCos_ = nextCos;
+    chorusSin_ = nextSin;
+    if ((++chorusRenormCtr_ & 4095u) == 0u) {
+        const double invR = 1.0 / std::sqrt(chorusCos_ * chorusCos_ + chorusSin_ * chorusSin_);
+        chorusCos_ *= invR;
+        chorusSin_ *= invR;
+    }
     auto readChorusCubic = [](const std::array<float, 2048>& buf, int wIdx, float delay) -> float {
         const float d = std::clamp(delay, 2.0f, 2044.0f);
         const int di = static_cast<int>(d);
@@ -107,8 +132,8 @@ void AlesisFxAsic::processSample(
         const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
         return ((c3 * f + c2) * f + c1) * f + c0;
     };
-    const float chOutL = readChorusCubic(chorusBufL_, chorusIdx_, 320.0f + std::sin(chorusPhase_) * 140.0f);
-    const float chOutR = readChorusCubic(chorusBufR_, chorusIdx_, 320.0f + std::cos(chorusPhase_) * 140.0f);
+    const float chOutL = readChorusCubic(chorusBufL_, chorusIdx_, 320.0f + static_cast<float>(chorusSin_) * 140.0f);
+    const float chOutR = readChorusCubic(chorusBufR_, chorusIdx_, 320.0f + static_cast<float>(chorusCos_) * 140.0f);
     chorusIdx_ = (chorusIdx_ + 1) & 2047;
 
     // 2. Bus 1: Stereo Ping-Pong / Dual Delay
@@ -147,15 +172,15 @@ void AlesisFxAsic::processSample(
     }
 
     // 4. Bus 3: Warm Overdrive
-    const float odL = (send3L != 0.0f) ? (std::tanh(send3L * 2.2f) * 0.6f) : 0.0f;
-    const float odR = (send3R != 0.0f) ? (std::tanh(send3R * 2.2f) * 0.6f) : 0.0f;
+    const float odL = (send3L != 0.0f) ? (fastTanh(send3L * 2.2f) * 0.6f) : 0.0f;
+    const float odR = (send3R != 0.0f) ? (fastTanh(send3R * 2.2f) * 0.6f) : 0.0f;
 
     const float wetScale = muted ? 0.0f : fxWetScale;
     const float mixL = dryL + wetScale * (chOutL * chorusMix + dOutL * delayMix + rL * reverbMix + odL * 0.35f);
     const float mixR = dryR + wetScale * (chOutR * chorusMix + dOutR * delayMix + rR * reverbMix + odR * 0.35f);
 
-    outL = std::tanh(mixL);
-    outR = std::tanh(mixR);
+    outL = fastTanh(mixL);
+    outR = fastTanh(mixR);
 }
 
 FxAsicSnapshot AlesisFxAsic::snapshot() const {

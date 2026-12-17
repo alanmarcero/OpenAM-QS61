@@ -744,7 +744,7 @@ void AlesisQs61Processor::renderSubBlockLocked(float* mainL, float* mainR,
     const double step = 48000.0 / hostSampleRate_;
     const int maxAdvance = static_cast<int>(buf48L_.size()) - 6;
     if (maxAdvance <= 0) return;
-    const int advance = std::clamp(static_cast<int>(std::floor(resampPhase_ + step * numFrames)), 0, maxAdvance);
+    const int advance = std::clamp(static_cast<int>(resampPhase_ + step * numFrames), 0, maxAdvance);
 
     for (int i = 0; i < 4; ++i) {
         buf48L_[static_cast<size_t>(i)] = histL_[static_cast<size_t>(i)];
@@ -765,7 +765,7 @@ void AlesisQs61Processor::renderSubBlockLocked(float* mainL, float* mainR,
     }
 
     for (int n = 0; n < numFrames; ++n) {
-        const int idx = std::clamp(static_cast<int>(std::floor(resampPhase_)), 0, advance);
+        const int idx = std::clamp(static_cast<int>(resampPhase_), 0, advance);
         const float frac = static_cast<float>(std::clamp(resampPhase_ - static_cast<double>(idx), 0.0, 1.0));
         const size_t b = static_cast<size_t>(idx + 1);
         if (mL) mL[n] = hermite4(buf48L_[b - 1], buf48L_[b], buf48L_[b + 1], buf48L_[b + 2], frac);
