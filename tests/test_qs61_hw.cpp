@@ -396,6 +396,64 @@ int main() {
         }
     }
 
+    // 8. Regression checks: FxAsic bounds/cubic chorus/reverbDecay & Qs61Board partial batch / null guards
+    {
+        qs61::AlesisFxAsic fx;
+        fx.delaySamplesL = 999999; // OOB must clamp safely
+        fx.delaySamplesR = -50;
+        fx.delayFeedback = 5.0f;   // runaway must clamp < 1.0
+        fx.reverbDecay = 2.5f;     // runaway must clamp < 1.0
+        bool fxOk = true;
+        float prevL = 0.0f, maxJump = 0.0f;
+        for (int i = 0; i < 4000; ++i) {
+            float s = (i < 2000) ? 0.4f * std::sin(2.0f * 3.14159265f * 1000.0f * i / 48000.0f) : 0.0f;
+            float oL = 0.0f, oR = 0.0f;
+            fx.processSample(0.0f, 0.0f, s, s, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, oL, oR);
+            if (!std::isfinite(oL) || !std::isfinite(oR) || std::fabs(oL) > 1.01f) fxOk = false;
+            if (i > 600 && i < 1900) maxJump = std::max(maxJump, std::fabs(oL - prevL));
+            prevL = oL;
+        }
+        EXPECT_TRUE(fxOk);
+        EXPECT_TRUE(maxJump < 0.04f); // smooth cubic chorus (no integer-sample ZOH clicks)
+
+        // Verify reverbDecay parameter actually changes decay tail energy
+        auto revTail = [](float decay) {
+            qs61::AlesisFxAsic f;
+            f.reverbDecay = decay;
+            f.reverbMix = 1.0f;
+            f.chorusMix = 0.0f;
+            f.delayMix = 0.0f;
+            double e = 0.0;
+            for (int i = 0; i < 24000; ++i) {
+                float imp = (i < 64) ? 0.5f : 0.0f;
+                float oL = 0.0f, oR = 0.0f;
+                f.processSample(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, imp, imp, 0.0f, 0.0f, oL, oR);
+                if (i >= 18000) e += double(oL) * oL + double(oR) * oR;
+            }
+            return e;
+        };
+        EXPECT_TRUE(revTail(0.92f) > revTail(0.40f) * 100.0);
+
+        qs61::Qs61Board empty;
+        empty.renderAudio48k(nullptr, nullptr, 0);
+        empty.renderAudioInterleaved48k(nullptr, 0);
+        empty.renderAudioInterleaved48k(nullptr, 16);
+
+        // Partial-batch (1-frame) vs 64-frame CPU cycle budget must match closely (not 16x over-step!)
+        qs61::Qs61Board b1, b64;
+        b1.loadRom(rom.data(), rom.size());
+        b64.loadRom(rom.data(), rom.size());
+        b1.runMs(200.0); b64.runMs(200.0);
+        uint64_t c1Start = b1.cpu.totalCycles, c64Start = b64.cpu.totalCycles;
+        float l1, r1, l64[64], r64[64];
+        for (int i = 0; i < 64; ++i) b1.renderAudio48k(&l1, &r1, 1);
+        b64.renderAudio48k(l64, r64, 64);
+        int64_t d1 = int64_t(b1.cpu.totalCycles - c1Start);
+        int64_t d64 = int64_t(b64.cpu.totalCycles - c64Start);
+        std::printf("[Batch] 64x1f cyc=%lld vs 1x64f cyc=%lld\n", (long long)d1, (long long)d64);
+        EXPECT_TRUE(std::llabs(d1 - d64) < d64 / 4);
+    }
+
     if (gFailures == 0) {
         std::printf("test_qs61_hw: ALL 7 REAL-ROM HARDWARE & ACOUSTIC TESTS PASSED\n");
         return 0;

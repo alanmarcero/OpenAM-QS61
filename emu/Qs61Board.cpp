@@ -204,6 +204,7 @@ void Qs61Board::renderAudio48k(float* outL, float* outR, int numFrames) {
 void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
                                     float* dryL, float* dryR,
                                     float* wetL, float* wetR, int numFrames) {
+    if (numFrames <= 0) return;
     if (!romLoaded) {
         if (mainL) std::memset(mainL, 0, sizeof(float) * static_cast<size_t>(numFrames));
         if (mainR) std::memset(mainR, 0, sizeof(float) * static_cast<size_t>(numFrames));
@@ -217,11 +218,12 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
     updateLcdHintIfChanged();
 
     constexpr int kBatch = 16;
-    const double cyclesPerBatch = kCyclesPerSample * kBatch * clockScale_;
+    const double cyclesPerFrame = kCyclesPerSample * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
         if ((f & (kBatch - 1)) == 0) {
-            cycleRemainder_ += cyclesPerBatch;
+            const int subLen = std::min(kBatch, numFrames - f);
+            cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
             const int toRun = static_cast<int>(std::floor(cycleRemainder_));
             cycleRemainder_ -= static_cast<double>(toRun);
             runCycles(toRun);
@@ -239,6 +241,7 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
 }
 
 void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
+    if (numFrames <= 0 || !outStereo) return;
     if (!romLoaded) {
         std::memset(outStereo, 0, sizeof(float) * static_cast<size_t>(numFrames) * 2);
         return;
@@ -247,11 +250,12 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
     updateLcdHintIfChanged();
 
     constexpr int kBatch = 16;
-    const double cyclesPerBatch = kCyclesPerSample * kBatch * clockScale_;
+    const double cyclesPerFrame = kCyclesPerSample * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
         if ((f & (kBatch - 1)) == 0) {
-            cycleRemainder_ += cyclesPerBatch;
+            const int subLen = std::min(kBatch, numFrames - f);
+            cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
             const int toRun = static_cast<int>(std::floor(cycleRemainder_));
             cycleRemainder_ -= static_cast<double>(toRun);
             runCycles(toRun);

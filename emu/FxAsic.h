@@ -67,10 +67,13 @@ private:
 
         explicit CombFilter(int size = 1) : buf(static_cast<size_t>(size), 0.0f) {}
         void reset() { std::fill(buf.begin(), buf.end(), 0.0f); idx = 0; lp = 0.0f; }
-        float process(float input) {
+        float process(float input, float fb) {
             const float out = buf[static_cast<size_t>(idx)];
             lp = out * (1.0f - damp) + lp * damp;
-            buf[static_cast<size_t>(idx)] = input + lp * feedback;
+            if (lp > -1e-20f && lp < 1e-20f) lp = 0.0f;
+            float next = input + lp * fb;
+            if (next > -1e-20f && next < 1e-20f) next = 0.0f;
+            buf[static_cast<size_t>(idx)] = next;
             if (++idx >= static_cast<int>(buf.size())) idx = 0;
             return out;
         }
@@ -85,7 +88,8 @@ private:
         void reset() { std::fill(buf.begin(), buf.end(), 0.0f); idx = 0; }
         float process(float input) {
             const float delayed = buf[static_cast<size_t>(idx)];
-            const float v = input + delayed * gain;
+            float v = input + delayed * gain;
+            if (v > -1e-20f && v < 1e-20f) v = 0.0f;
             buf[static_cast<size_t>(idx)] = v;
             if (++idx >= static_cast<int>(buf.size())) idx = 0;
             return delayed - v * gain;

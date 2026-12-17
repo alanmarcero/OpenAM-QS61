@@ -5,7 +5,13 @@
 namespace qs61 {
 
 namespace {
-constexpr float kHalfPi = 1.57079632679489661923f;
+// Precomputed 7-position equal-power stereo pan LUT: cos/sin((step/6) * pi/2) * sqrt(2)
+constexpr float kPanL[7] = {
+    1.41421356f, 1.36602540f, 1.22474487f, 1.00000000f, 0.70710678f, 0.36602540f, 0.00000000f
+};
+constexpr float kPanR[7] = {
+    0.00000000f, 0.36602540f, 0.70710678f, 1.00000000f, 1.22474487f, 1.36602540f, 1.41421356f
+};
 }
 
 AlesisSgAsic::AlesisSgAsic(Qs61SoundRom& soundRom)
@@ -222,17 +228,25 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         const uint32_t effLoopStart = (v.loopStart >= v.startAddr && v.loopStart < effEnd)
             ? v.loopStart : v.startAddr;
 
-        const uint32_t idx0 = static_cast<uint32_t>(std::floor(v.pos));
-        uint32_t idx1 = idx0 + 1u;
-        if (idx1 >= effEnd) {
-            idx1 = v.isOneShot ? (effEnd > 0u ? effEnd - 1u : 0u) : effLoopStart;
-        }
-        const float frac = static_cast<float>(v.pos - static_cast<double>(idx0));
+        const double safePos = std::clamp(v.pos, static_cast<double>(v.startAddr),
+                                          static_cast<double>(effEnd > 0u ? effEnd - 1u : 0u));
+        const uint32_t idx0 = static_cast<uint32_t>(std::floor(safePos));
+        const uint32_t lastIdx = effEnd > 0u ? effEnd - 1u : 0u;
+        const uint32_t idxM1 = (idx0 > v.startAddr) ? (idx0 - 1u) : v.startAddr;
+        auto nextSampleIdx = [&](uint32_t cur) -> uint32_t {
+            if (cur + 1u < effEnd) return cur + 1u;
+            return v.isOneShot ? lastIdx : effLoopStart;
+        };
+        const uint32_t idx1 = nextSampleIdx(idx0);
+        const uint32_t idx2 = nextSampleIdx(idx1);
+        const float frac = static_cast<float>(std::clamp(v.pos - static_cast<double>(idx0), 0.0, 1.0));
 
-        float x0 = 0.0f, x1 = 0.0f;
+        float ym1 = 0.0f, x0 = 0.0f, x1 = 0.0f, x2 = 0.0f;
         if (useExternal) {
-            x0 = soundRom_.readExternalSample(idx0);
-            x1 = soundRom_.readExternalSample(idx1);
+            ym1 = soundRom_.readExternalSample(idxM1);
+            x0  = soundRom_.readExternalSample(idx0);
+            x1  = soundRom_.readExternalSample(idx1);
+            x2  = soundRom_.readExternalSample(idx2);
         } else {
             const uint32_t gen = soundRom_.cacheGeneration();
             if (v.cachedWave == nullptr || v.cachedGen != gen) {
@@ -240,14 +254,22 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
                 v.cachedGen = soundRom_.cacheGeneration();
             }
             if (v.cachedWave != nullptr) {
-                x0 = Qs61SoundRom::readFromEntry(*v.cachedWave, idx0);
-                x1 = Qs61SoundRom::readFromEntry(*v.cachedWave, idx1);
+                ym1 = Qs61SoundRom::readFromEntry(*v.cachedWave, idxM1);
+                x0  = Qs61SoundRom::readFromEntry(*v.cachedWave, idx0);
+                x1  = Qs61SoundRom::readFromEntry(*v.cachedWave, idx1);
+                x2  = Qs61SoundRom::readFromEntry(*v.cachedWave, idx2);
             }
         }
-        const float raw = x0 + (x1 - x0) * frac;
+        // 4-point Catmull-Rom cubic interpolation for cleaner transposed PCM playback
+        const float c0 = x0;
+        const float c1 = 0.5f * (x1 - ym1);
+        const float c2 = ym1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+        const float c3 = 0.5f * (x2 - ym1) + 1.5f * (x0 - x1);
+        const float raw = ((c3 * frac + c2) * frac + c1) * frac + c0;
 
         // Advance 2.14 fixed-point phase accumulator
-        const double step = static_cast<double>(v.phaseInc) / pitchUnity;
+        const double invUnity = (pitchUnity > 0.0) ? (1.0 / pitchUnity) : (1.0 / 16384.0);
+        const double step = static_cast<double>(v.phaseInc) * invUnity;
         v.pos += step;
         if (v.pos >= static_cast<double>(effEnd)) {
             if (v.isOneShot) {
@@ -263,7 +285,8 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         // Keith Barr 1-pole non-resonant digital lowpass filter:
         //   filterCur in 0..65535 -> pole a = filterCur / 65536 (0xFFFE = dark, 0x10D2 = wide open)
         const float a = std::clamp(v.filterCur / 65536.0f, 0.0f, 0.9995f);
-        const float y1 = (1.0f - a) * raw + a * v.filterZ1;
+        float y1 = (1.0f - a) * raw + a * v.filterZ1;
+        if (y1 > -1e-20f && y1 < 1e-20f) y1 = 0.0f;
         v.filterZ1 = y1;
 
         // Clean linear gain scaled for studio-present 64-voice headroom
@@ -273,9 +296,8 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
 
         // Hardware 7-position stereo panning from register 0x42 bits 6..4 (verified on TrueStereo: 0x02=L, 0x32=C, 0x62=R)
         const int panStep = std::clamp(static_cast<int>((v.routeReg >> 4) & 0x07u), 0, 6);
-        const float panNorm = static_cast<float>(panStep) / 6.0f; // 0.0 = Hard Left, 0.5 = Center, 1.0 = Hard Right
-        const float gainL = std::cos(panNorm * kHalfPi) * 1.41421356f;
-        const float gainR = std::sin(panNorm * kHalfPi) * 1.41421356f;
+        const float gainL = kPanL[panStep];
+        const float gainR = kPanR[panStep];
 
         const float L = sig * gainL;
         const float R = sig * gainR;
@@ -307,6 +329,8 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
 
     peakL = std::max(peakL * 0.9992f, std::fabs(outL));
     peakR = std::max(peakR * 0.9992f, std::fabs(outR));
+    if (peakL < 1e-20f) peakL = 0.0f;
+    if (peakR < 1e-20f) peakR = 0.0f;
 }
 
 SgAsicSnapshot AlesisSgAsic::snapshot() const {

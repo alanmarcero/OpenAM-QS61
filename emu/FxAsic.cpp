@@ -79,34 +79,59 @@ void AlesisFxAsic::processSample(
     busLevels[2] = busLevels[2] * 0.999f + std::fabs(send2L + send2R) * 0.0005f;
     busLevels[3] = busLevels[3] * 0.999f + std::fabs(send3L + send3R) * 0.0005f;
 
-    // 1. Bus 0: Modulated Stereo Chorus
+    for (float& bl : busLevels) {
+        if (bl > -1e-20f && bl < 1e-20f) bl = 0.0f;
+    }
+
+    // 1. Bus 0: Modulated Stereo Chorus (4-point cubic fractional delay eliminates zipper stepping)
     chorusBufL_[static_cast<size_t>(chorusIdx_)] = send0L;
     chorusBufR_[static_cast<size_t>(chorusIdx_)] = send0R;
     chorusPhase_ += (kTwoPi * 0.65f) / 48000.0f;
     if (chorusPhase_ > kTwoPi) chorusPhase_ -= kTwoPi;
-    const int modL = static_cast<int>(320.0f + std::sin(chorusPhase_) * 140.0f);
-    const int modR = static_cast<int>(320.0f + std::cos(chorusPhase_) * 140.0f);
-    const float chOutL = chorusBufL_[static_cast<size_t>((chorusIdx_ - modL + 2048) & 2047)];
-    const float chOutR = chorusBufR_[static_cast<size_t>((chorusIdx_ - modR + 2048) & 2047)];
+    auto readChorusCubic = [](const std::array<float, 2048>& buf, int wIdx, float delay) -> float {
+        const float d = std::clamp(delay, 2.0f, 2044.0f);
+        const int di = static_cast<int>(d);
+        const float f = d - static_cast<float>(di);
+        const int i1 = (wIdx - di) & 2047;
+        const float y0 = buf[static_cast<size_t>((i1 + 1) & 2047)];
+        const float y1 = buf[static_cast<size_t>(i1)];
+        const float y2 = buf[static_cast<size_t>((i1 - 1) & 2047)];
+        const float y3 = buf[static_cast<size_t>((i1 - 2) & 2047)];
+        const float c0 = y1;
+        const float c1 = 0.5f * (y2 - y0);
+        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * f + c2) * f + c1) * f + c0;
+    };
+    const float chOutL = readChorusCubic(chorusBufL_, chorusIdx_, 320.0f + std::sin(chorusPhase_) * 140.0f);
+    const float chOutR = readChorusCubic(chorusBufR_, chorusIdx_, 320.0f + std::cos(chorusPhase_) * 140.0f);
     chorusIdx_ = (chorusIdx_ + 1) & 2047;
 
     // 2. Bus 1: Stereo Ping-Pong / Dual Delay
-    const int dReadL = (delayIdx_ - delaySamplesL + 48000) % 48000;
-    const int dReadR = (delayIdx_ - delaySamplesR + 48000) % 48000;
+    const int dSampL = std::clamp(delaySamplesL, 1, 47999);
+    const int dSampR = std::clamp(delaySamplesR, 1, 47999);
+    const float dFb = std::clamp(delayFeedback, -0.98f, 0.98f);
+    const int dReadL = (delayIdx_ - dSampL + 48000) % 48000;
+    const int dReadR = (delayIdx_ - dSampR + 48000) % 48000;
     const float dOutL = delayBufL_[static_cast<size_t>(dReadL)];
     const float dOutR = delayBufR_[static_cast<size_t>(dReadR)];
-    delayBufL_[static_cast<size_t>(delayIdx_)] = send1L + dOutR * delayFeedback;
-    delayBufR_[static_cast<size_t>(delayIdx_)] = send1R + dOutL * delayFeedback;
+    float nextDL = send1L + dOutR * dFb;
+    float nextDR = send1R + dOutL * dFb;
+    if (nextDL > -1e-20f && nextDL < 1e-20f) nextDL = 0.0f;
+    if (nextDR > -1e-20f && nextDR < 1e-20f) nextDR = 0.0f;
+    delayBufL_[static_cast<size_t>(delayIdx_)] = nextDL;
+    delayBufR_[static_cast<size_t>(delayIdx_)] = nextDR;
     if (++delayIdx_ >= 48000) delayIdx_ = 0;
 
-    // 3. Bus 2: Alesis Hall/Plate Reverb
+    // 3. Bus 2: Alesis Hall/Plate Reverb (honors reverbDecay clamped below 1.0)
+    const float revFb = std::clamp(reverbDecay, 0.0f, 0.96f);
     const float revInL = send2L + chOutL * 0.15f + dOutL * 0.2f;
     const float revInR = send2R + chOutR * 0.15f + dOutR * 0.2f;
     float rL = 0.0f;
     float rR = 0.0f;
     for (int i = 0; i < 4; ++i) {
-        rL += combsL_[static_cast<size_t>(i)].process(revInL);
-        rR += combsR_[static_cast<size_t>(i)].process(revInR);
+        rL += combsL_[static_cast<size_t>(i)].process(revInL, revFb);
+        rR += combsR_[static_cast<size_t>(i)].process(revInR, revFb);
     }
     rL *= 0.25f;
     rR *= 0.25f;
