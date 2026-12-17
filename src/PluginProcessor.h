@@ -86,7 +86,6 @@ public:
         void clearDryHistory() noexcept;
         void clearWetHistory() noexcept;
         float interpolate(const float* src, int idx, float frac) const noexcept;
-        int processMono(const float* in, int inFrames, float* out, int maxOutFrames, double step) const noexcept;
     };
 
     AlesisQs61Processor();
@@ -132,12 +131,12 @@ public:
     void allNotesOff();
 
     // ROM, Sample ROM, SoundFont & Virtual QCard file management (supports .bin, .rom, .img, .srom, .sf2, .zip)
-    bool loadFirmwareFile(const juce::File& file, bool preserveSram = false);
+    bool loadFirmwareFile(const juce::File& file, bool preserveSram = false,
+                          const std::vector<uint8_t>* initialSram = nullptr);
     bool loadSampleRomFile(const juce::File& file);
     bool loadQCardFile(const juce::File& file);
     bool loadSoundFontFile(const juce::File& file);
     void unloadSoundFont();
-    std::string soundFontFileName() const;
     static bool isSampleRomArchive(const juce::File& file);
     void autoDiscoverRoms();
 
@@ -153,7 +152,10 @@ public:
     MidiCcMapping& midiCc() { return midiCc_; }
     const MidiCcMapping& midiCc() const { return midiCc_; }
     suite::PatchBankManager& patchManager() { return patchManager_; }
-    const suite::ExtendedSettings& getExtendedSettings() const { return extSettings_; }
+    suite::ExtendedSettings getExtendedSettings() const {
+        std::lock_guard<std::mutex> lock(extSettingsMutex_);
+        return extSettings_;
+    }
     void applyExtendedSettings(const suite::ExtendedSettings& next);
     const suite::MtsEspClient& mtsClient() const { return mtsClient_; }
     suite::HardwareRomInfo buildHardwareRomInfo() const;
@@ -203,7 +205,6 @@ private:
         AuditionChord,
         MidiShort,
         ProgramChange,
-        ResetBoard,
         Panic
     };
 
@@ -284,7 +285,6 @@ private:
     void setNeutralPanelControlsLocked() noexcept;
     void applySingleParamLocked(size_t index, float value) noexcept;
     void syncPanelFromParametersLocked();
-    void syncApvtsAndMidiCcRtLocked();
     void syncChangedApvtsRtLocked();
     void clearChannelNotesLocked(uint8_t ch0) noexcept;
     void clearAllNotesLocked() noexcept;
@@ -294,7 +294,7 @@ private:
     void resetBoardRuntimeStateLocked(bool resetProgram) noexcept;
     void warmRebootRomLocked(bool prewarmPiano);
     void updateRomStatusTextLocked();
-    bool unloadSoundFontLocked();
+    bool unloadSoundFontLocked(qs61::SoundFontBank* retired = nullptr);
     void installExternalSampleRomLocked(std::shared_ptr<const std::vector<uint8_t>> sharedBytes);
     size_t pickVoiceStealVictimLocked(uint8_t ch0, suite::VoiceStealPriority mode) const noexcept;
     void handleUiKeyStateLocked(int rawNote, int velocityOrNeg, const suite::RtSettings& rt);
@@ -305,7 +305,6 @@ private:
     void handleNoteOnLocked(uint8_t ch0, int rawNote, int velocity, const suite::RtSettings& rt);
     void handleNoteOffLocked(uint8_t ch0, int rawNote, int relVel, const suite::RtSettings& rt);
     void handleRawMidiEventLocked(const uint8_t* raw, int sz, const suite::RtSettings& rt);
-    void handleMidiEventLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt);
     double pumpHostClockStartStopLocked();
     void renderWithHostClockLocked(float* mainL, float* mainR,
                                    float* dryL, float* dryR,
@@ -330,8 +329,9 @@ private:
     void restoreApvtsWithMasterLock(const juce::ValueTree& paramsTree, bool prevLock,
                                     bool hasPrevMasterVol, float prevMasterVolNorm);
 
-    juce::MemoryBlock capturePatchStateBlock();
+    juce::MemoryBlock capturePatchStateBlock(bool tryLock = false);
     void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
+    suite::RtSettings copyRtSettings() const;
     void updateLatencyOnMessageThread();
     static bool extractRomBytes(const juce::File& file, std::vector<uint8_t>& out, size_t minSize,
                                 juce::String& outName, size_t maxSize = std::numeric_limits<size_t>::max());
@@ -371,7 +371,6 @@ private:
     double driftPhase_ = 0.0;
     float auxMasterGainSmooth_ = 1.0f;
     float auxGainSmoothCoeff_ = 0.995f;
-    int postBootSyncFrames_ = 0;
 
     // Audio-thread fixed-capacity timed actions (zero heap allocs!)
     std::array<TimedButton, 32> timedButtons_{};
@@ -428,6 +427,7 @@ private:
     MidiCcMapping midiCc_;
     suite::PostFxRack postFx_;
     suite::SafetyLimiter safetyLimiter_;
+    mutable std::mutex extSettingsMutex_;
     suite::ExtendedSettings extSettings_;
     suite::TripleBuffer<suite::RtSettings> rtSettingsBuf_;
     // Used for global A4 reference tuning when an ODDSound MTS-ESP master is connected
@@ -441,6 +441,11 @@ private:
     juce::MemoryBlock lastSavedBlock_;
     juce::MemoryBlock clipboardBlock_;
     suite::LastSessionState lastSession_;
+    struct LifetimeGuard {
+        std::mutex mutex;
+        bool alive = true;
+    };
+    std::shared_ptr<LifetimeGuard> alive_ = std::make_shared<LifetimeGuard>();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlesisQs61Processor)
 };

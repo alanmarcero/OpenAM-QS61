@@ -48,7 +48,7 @@ public:
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
     void tickAudioFrame() { frameSyncBit ^= 1u; }
-    bool is44k1Mode() const { return pllDivider_ == 0x60u; }
+    bool is44k1Mode() const { return regs[0x0B] == 0x60u; }
 
     void processSampleSplit(
         float dryL, float dryR,
@@ -91,14 +91,12 @@ private:
         void reset() { std::fill(buf.begin(), buf.end(), 0.0f); idx = 0; lp = 0.0f; }
         float readAndFilter(float damp, float& outLp) noexcept {
             const float out = buf[static_cast<size_t>(idx)];
-            lp = out * (1.0f - damp) + lp * damp;
-            if (lp > -1e-20f && lp < 1e-20f) lp = 0.0f;
+            lp = flushDenormal(out * (1.0f - damp) + lp * damp);
             outLp = lp;
             return out;
         }
         void write(float next) noexcept {
-            if (next > -1e-20f && next < 1e-20f) next = 0.0f;
-            buf[static_cast<size_t>(idx)] = next;
+            buf[static_cast<size_t>(idx)] = flushDenormal(next);
             if (++idx >= static_cast<int>(buf.size())) idx = 0;
         }
     };
@@ -112,8 +110,7 @@ private:
         void reset() { std::fill(buf.begin(), buf.end(), 0.0f); idx = 0; }
         float process(float input) noexcept {
             const float delayed = buf[static_cast<size_t>(idx)];
-            float v = input + delayed * gain;
-            if (v > -1e-20f && v < 1e-20f) v = 0.0f;
+            const float v = flushDenormal(input + delayed * gain);
             buf[static_cast<size_t>(idx)] = v;
             if (++idx >= static_cast<int>(buf.size())) idx = 0;
             return delayed - v * gain;
@@ -144,9 +141,14 @@ private:
         float process(float x, float loPole, float loGain, float hiPole, float hiGain) noexcept;
     };
 
+    static constexpr float flushDenormal(float x) noexcept {
+        // Also zeroes NaN (where both comparisons evaluate false) so IIR state cannot latch NaN.
+        return (!(x <= -1e-20f) && !(x >= 1e-20f)) ? 0.0f : x;
+    }
+
     void commitMicrocode(size_t slot);
     void clearConfigAuxState();
-    void updateParamReg(uint8_t addr) noexcept;
+    void updateParamReg(uint8_t addr, uint16_t value) noexcept;
     void applyLfoParams() noexcept;
     void syncFromMicrocode();
     void decodeReverbParams(size_t revBase, bool readMix) noexcept;
@@ -162,9 +164,7 @@ private:
         float& wetL, float& wetR) noexcept;
 
     uint8_t dirtyMicrocodeBytes_ = 0;
-    uint8_t pllDivider_ = 0x6Du; // 0x6D = 48 kHz (default), 0x60 = 44.1 kHz
     uint8_t paramAddr_ = 0;
-    std::array<uint16_t, 256> paramRegs_{};
     std::array<uint16_t, 4> lfoRateReg_{};
     std::array<uint16_t, 4> lfoDepthReg_{};
     bool microcodeLoaded_ = false;

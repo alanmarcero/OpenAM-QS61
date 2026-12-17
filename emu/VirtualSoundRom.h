@@ -175,6 +175,8 @@ struct SynthWaveCacheEntry {
  * External PCMCIA QCard slots (strictly bounds-checked, never wrapped):
  *  - Slot 0 (Card A): 0x800000..0xBFFFFF (up to 4M 16-bit words = 8 MB).
  *  - Slot 1 (Card B): 0xC00000..0xFFFFFF (up to 4M 16-bit words = 8 MB).
+ * Threading: callers must externally serialize all public methods and hintCategory
+ * writes; only the internal async synthesis worker thread runs concurrently.
  */
 class Qs61SoundRom {
 public:
@@ -184,6 +186,7 @@ public:
     static constexpr uint32_t kCardWordLimit = 0x400000u;
     static constexpr uint32_t kAddressWordLimit = 0x1000000u;
     static constexpr size_t kMaxCacheEntries = 512u;
+    static constexpr size_t kMaxPendingJobs = 1024u;
 
     std::string hintCategory;
     int virtualWaveCount = 0;
@@ -220,6 +223,7 @@ public:
 
     bool loadSoundFontFile(const std::string& path);
     bool loadSoundFontMemory(const uint8_t* data, size_t len);
+    void swapSoundFont(SoundFontBank& bank);
     void unloadSoundFont();
     bool hasSoundFont() const noexcept { return sf2_.isLoaded(); }
     const std::string& soundFontName() const noexcept { return sf2_.bankName(); }
@@ -234,18 +238,20 @@ public:
     float readSample(int sampleIndex, uint32_t startAddr, uint32_t loopStart, uint32_t endAddr, bool isOneShot);
 
     static inline float readFromEntry(const SynthWaveCacheEntry& entry, uint32_t sampleIndex) noexcept {
-        const int rel = static_cast<int>(sampleIndex) - static_cast<int>(entry.baseAddr);
-        if (rel < 0) return 0.0f;
+        if (sampleIndex < entry.baseAddr) return 0.0f;
+        const uint32_t rel = sampleIndex - entry.baseAddr;
         const int16_t* data = (entry.externalPtr != nullptr) ? entry.externalPtr : entry.samples.data();
         if (data == nullptr || entry.length <= 0) return 0.0f;
-        int idx = rel;
-        if (idx >= entry.length) {
-            if (entry.isOneShot || entry.loopLength <= 0) return 0.0f;
-            idx = entry.loopStartOffset
-                + ((rel - entry.loopStartOffset) % entry.loopLength + entry.loopLength) % entry.loopLength;
-            if (idx < 0 || idx >= entry.length) return 0.0f;
+        const uint32_t len = static_cast<uint32_t>(entry.length);
+        uint32_t idx = rel;
+        if (idx >= len) {
+            if (entry.isOneShot || entry.loopLength <= 0 || entry.loopStartOffset < 0) return 0.0f;
+            const uint32_t lpOff = static_cast<uint32_t>(entry.loopStartOffset);
+            if (rel < lpOff) return 0.0f;
+            idx = lpOff + ((rel - lpOff) % static_cast<uint32_t>(entry.loopLength));
+            if (idx >= len) return 0.0f;
         }
-        return static_cast<float>(data[static_cast<size_t>(idx)]) * (entry.gainScale * (1.0f / 32768.0f));
+        return static_cast<float>(data[idx]) * (entry.gainScale * (1.0f / 32768.0f));
     }
 
 private:
@@ -276,7 +282,6 @@ private:
         uint8_t epromGain = 0;
         double maxUpSemitones = 0.0;
         uint32_t baseAddr = 0;
-        uint32_t startAddr = 0;
         uint32_t loopStart = 0;
         uint32_t endAddr = 0;
         bool isOneShot = false;
@@ -301,7 +306,7 @@ private:
     SynthJob makeSynthJob(uint64_t key, uint32_t startAddr, uint32_t loopStart,
                           uint32_t endAddr, bool isOneShot, const VirtualZoneInfo* zone) const;
     const SynthWaveCacheEntry* insertCacheEntry(uint64_t key, SynthWaveCacheEntry&& entry);
-    void drainReadyQueue(bool blocking);
+    bool drainReadyQueue(bool blocking);
     void resetAsyncQueues();
     void ensureWorkerStarted();
     void workerLoop();
@@ -342,6 +347,7 @@ private:
     std::list<CacheNode> lruList_;
     std::unordered_map<uint64_t, std::list<CacheNode>::iterator> cacheIndex_;
     std::unordered_set<uint64_t> localPendingKeys_;
+    uint32_t lastDropEpoch_ = 0u;
     std::atomic<uint32_t> cacheGeneration_{ 1u };
     // Default true for headless callers, unit tests, and offline preview renders;
     // RT audio hosts call setAllowSyncSynthesis(false) to avoid stalling the audio thread.
@@ -356,6 +362,7 @@ private:
     std::unordered_set<uint64_t> readyKeys_;
     std::atomic<uint32_t> readyCount_{ 0u };
     std::atomic<uint32_t> workEpoch_{ 1u };
+    std::atomic<uint32_t> dropEpoch_{ 0u };
     int activeWorkerJobs_ = 0;
     bool stopWorker_ = false;
     std::thread workerThread_;

@@ -1,5 +1,6 @@
 #include "Qs61Board.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -125,6 +126,7 @@ bool Qs61Board::loadQCard(int slot, const uint8_t* bytes, size_t len, bool littl
 }
 
 void Qs61Board::unloadQCard(int slot) {
+    if (slot != 0 && slot != 1) return;
     soundRom.unloadQCard(slot);
     if (slot == 0) panel.cardAPresent = false;
     if (slot == 1) panel.cardBPresent = false;
@@ -145,6 +147,11 @@ bool Qs61Board::loadSoundFontMemory(const uint8_t* data, size_t len) {
     const bool ok = soundRom.loadSoundFontMemory(data, len);
     sgAsic.invalidateVoiceCaches();
     return ok;
+}
+
+void Qs61Board::swapSoundFont(SoundFontBank& bank) {
+    soundRom.swapSoundFont(bank);
+    sgAsic.invalidateVoiceCaches();
 }
 
 void Qs61Board::unloadSoundFont() {
@@ -297,19 +304,24 @@ void Qs61Board::stepCpuForAudioFrame(double cyclesPerFrame) {
 }
 
 double Qs61Board::nativeSampleRateHz() const {
-    if (fxAsic.is44k1Mode()) return kSampleRate44k1;
-    if (fxAsic.regs[0x0B] == 0u && sram.size() > kClockModeSramOff && (sram[kClockModeSramOff] & 1u) != 0u) {
-        return kSampleRate44k1;
+    // ROM 0x0067B6..0x0067F0 writes 0xFFBF=0x48 without updating 0xFFBB for external clock modes 2 and 3.
+    const bool extClock = (fxAsic.regs[0x0F] & 0x40u) != 0u;
+    if (extClock || fxAsic.regs[0x0B] == 0u) {
+        if (sram.size() > kClockModeSramOff && (sram[kClockModeSramOff] & 1u) != 0u) {
+            return kSampleRate44k1;
+        }
+        return kAudioSampleRate;
     }
-    return kAudioSampleRate;
+    return fxAsic.is44k1Mode() ? kSampleRate44k1 : kAudioSampleRate;
 }
 
 void Qs61Board::runMs(double ms) {
     if (!romLoaded || !std::isfinite(ms) || ms <= 0.0) return;
-    int64_t remaining = static_cast<int64_t>(std::llround((ms / 1000.0) * kH8510PhiHz * clockScale_));
+    const double clampedMs = std::min(ms, 1.0e9);
+    int64_t remaining = static_cast<int64_t>(std::llround((clampedMs / 1000.0) * kH8510PhiHz * clockScale_));
     while (remaining > 0) {
         if (fxFrameCycleBudget_ < 1.0) {
-            fxFrameCycleBudget_ += kCyclesPerSample;
+            fxFrameCycleBudget_ += (kH8510PhiHz / nativeSampleRateHz()) * clockScale_;
         }
         const int budget = static_cast<int>(fxFrameCycleBudget_);
         const int slice = static_cast<int>(std::min<int64_t>(remaining, static_cast<int64_t>(budget)));
@@ -358,7 +370,7 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
 
     updateLcdHintIfChanged();
 
-    const double cyclesPerFrame = kCyclesPerSample * clockScale_;
+    const double cyclesPerFrame = (kH8510PhiHz / nativeSampleRateHz()) * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
         stepCpuForAudioFrame(cyclesPerFrame);
@@ -383,7 +395,7 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
 
     updateLcdHintIfChanged();
 
-    const double cyclesPerFrame = kCyclesPerSample * clockScale_;
+    const double cyclesPerFrame = (kH8510PhiHz / nativeSampleRateHz()) * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
         stepCpuForAudioFrame(cyclesPerFrame);
@@ -417,9 +429,10 @@ bool Qs61Board::loadLiveEditState(const uint8_t* data, size_t len) {
     const size_t floatsOff = kLiveEditHeaderSize + kSramSize + kLcdDdramSize + kLcdCgramSize;
     float pf[kLiveEditFloatCount]{};
     std::memcpy(pf, data + floatsOff, sizeof(pf));
-    for (float& v : pf) {
-        if (!std::isfinite(v)) return false;
-        v = std::clamp(v, 0.0f, 1.0f);
+    for (size_t i = 0; i < kLiveEditFloatCount; ++i) {
+        if (!std::isfinite(pf[i])) return false;
+        const float maxVal = (i == 0u) ? 1.25f : ((i == 5u) ? 1.5f : 1.0f);
+        pf[i] = std::clamp(pf[i], 0.0f, maxVal);
     }
 
     std::memcpy(sram.data(), data + kLiveEditHeaderSize, kSramSize);
@@ -431,8 +444,6 @@ bool Qs61Board::loadLiveEditState(const uint8_t* data, size_t len) {
         // 0x10000..0x1FFFF (User Bank), preserves Prog/Mix mode (0x01D7 bit 3), and
         // reloads SG/FX/LCD cleanly without corrupting a live ISR stack.
         resetForBoot(true, kWarmBootMs);
-        applyLiveEditFloats(panel, fxAsic, pf);
-        lastLcdHintWriteCount_ = UINT64_MAX;
         return true;
     }
 

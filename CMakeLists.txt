@@ -24,6 +24,7 @@ enable_testing()
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenAMSuite.cmake)
 
 # Pure C++17 hardware emulator core (zero JUCE dependency)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 add_library(qs61_core STATIC
     emu/H8510.cpp

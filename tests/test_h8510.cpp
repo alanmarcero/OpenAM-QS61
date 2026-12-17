@@ -541,8 +541,8 @@ void testSgAndFxNoRomRegressions() {
         const float oor[6] = { 2.0f, -1.0f, 0.3f, 5.0f, -0.2f, 3.0f };
         std::memcpy(blob.data() + pfOff, oor, sizeof(oor));
         EXPECT_TRUE(b.loadLiveEditState(blob.data(), blob.size()));
-        EXPECT_TRUE(b.panel.masterVolume == 1.0f && b.panel.sliderA == 0.0f
-                    && std::fabs(b.panel.sliderB - 0.3f) < 1e-6f && b.fxAsic.fxWetScale == 1.0f);
+        EXPECT_TRUE(b.panel.masterVolume == 1.25f && b.panel.sliderA == 0.0f
+                    && std::fabs(b.panel.sliderB - 0.3f) < 1e-6f && b.fxAsic.fxWetScale == 1.5f);
 
         EXPECT_TRUE(b.nativeSampleRateHz() == 48000.0);
         b.sram[0x47CB] = 1u;
@@ -765,8 +765,8 @@ void testSoundFontBankParsingAndBounds() {
     const auto rightZones = bank.selectZones(0u, 6u, true);
     EXPECT_EQ(leftZones.size(), 1u);
     EXPECT_EQ(rightZones.size(), 1u);
-    EXPECT_EQ(leftZones[0].start, 64u);
-    EXPECT_EQ(rightZones[0].start, 128u);
+    if (leftZones.size() == 1u) EXPECT_EQ(leftZones[0].start, 64u);
+    if (rightZones.size() == 1u) EXPECT_EQ(rightZones[0].start, 128u);
 
     // Malformed / truncated / overflowing inputs must return false cleanly and leave bank unloaded
     EXPECT_TRUE(!bank.loadFromMemory(nullptr, 100u) && !bank.isLoaded());
@@ -871,7 +871,7 @@ void testQs61WaveMapCatalog() {
     const GroupCount kGroups[25] = {
         { 0, 50 }, { 1, 21 }, { 2, 25 }, { 3, 28 }, { 4, 34 }, { 5, 15 }, { 6, 9 }, { 7, 19 },
         { 8, 51 }, { 9, 69 }, { 10, 14 }, { 11, 9 }, { 12, 16 }, { 13, 82 }, { 14, 61 }, { 15, 73 },
-        { 24, 90 }, { 48, 41 }, { 49, 43 }, { 50, 32 }, { 51, 31 }, { 52, 41 }, { 53, 83 }, { 54, 72 }, { 61, 90 }
+        { 24, 90 }, { 48, 21 }, { 49, 26 }, { 50, 33 }, { 51, 43 }, { 52, 75 }, { 53, 82 }, { 54, 63 }, { 61, 90 }
     };
     int total = 0;
     for (const auto& gc : kGroups) {
@@ -879,6 +879,7 @@ void testQs61WaveMapCatalog() {
         for (int w = 1; w <= gc.count; ++w) {
             const auto spec = qs61::lookupQs61Wave(gc.id, w);
             EXPECT_TRUE(spec.name != nullptr && spec.name[0] != '\0' && std::strlen(spec.name) <= 10u);
+            EXPECT_TRUE(std::strcmp(spec.name, "SynthWave") != 0);
             EXPECT_TRUE(spec.gmBank == 0u || spec.gmBank == 128u);
             EXPECT_TRUE(spec.gmProgram <= 127u);
             EXPECT_TRUE(spec.drumNote >= -1 && spec.drumNote <= 127);
@@ -957,6 +958,78 @@ void testQCardSlotIsolationAndPriority() {
     EXPECT_EQ(static_cast<uint16_t>((sg.read8(6) << 8) | sg.read8(7)), 0x1000u);
 }
 
+void testBoardClockAndFxSafetyRegressions() {
+    qs61::Qs61Board board;
+    board.fxAsic.write8(0x0B, 0x6Du); // 48 kHz internal
+    board.fxAsic.write8(0x0F, 0x08u);
+    board.sram[0x47CBu] = 0u;
+    EXPECT_TRUE(std::fabs(board.nativeSampleRateHz() - 48000.0) < 0.1);
+    board.fxAsic.write8(0x0F, 0x48u); // External clock mode 3 (44.1k ext) without rewriting 0xFFBB
+    board.sram[0x47CBu] = 3u;
+    EXPECT_TRUE(std::fabs(board.nativeSampleRateHz() - 44100.0) < 0.1);
+    board.fxAsic.write8(0x0B, 0x60u); // External clock mode 2 (48k ext) after 44.1k internal
+    board.sram[0x47CBu] = 2u;
+    EXPECT_TRUE(std::fabs(board.nativeSampleRateHz() - 48000.0) < 0.1);
+
+    // NaN clock scale resets safely to nominal 1.0x and does not latch NaN
+    board.setClockScale(std::numeric_limits<double>::quiet_NaN());
+    board.runMs(std::numeric_limits<double>::quiet_NaN());
+
+    // loadLiveEditState preserves masterVolume up to 1.25 (matching APVTS master_vol range)
+    board.panel.masterVolume = 1.20f;
+    board.fxAsic.fxWetScale = 1.40f;
+    std::vector<uint8_t> blob;
+    board.saveLiveEditState(blob);
+    board.panel.masterVolume = 0.50f;
+    board.fxAsic.fxWetScale = 0.20f;
+    EXPECT_TRUE(board.loadLiveEditState(blob.data(), blob.size()));
+    EXPECT_TRUE(std::fabs(board.panel.masterVolume - 1.20f) < 1e-4f);
+    EXPECT_TRUE(std::fabs(board.fxAsic.fxWetScale - 1.40f) < 1e-4f);
+
+    // FxAsic rejects NaN/Inf inputs cleanly and resets reverb params on configMode == 1
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    float oL = 0.0f, oR = 0.0f, wL = 0.0f, wR = 0.0f;
+    board.fxAsic.processSampleSplit(nanVal, nanVal, nanVal, nanVal, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, oL, oR, wL, wR);
+    EXPECT_TRUE(std::isfinite(oL) && std::isfinite(oR) && std::isfinite(wL) && std::isfinite(wR));
+    EXPECT_EQ(board.fxAsic.read8(0x04), 0u);
+    EXPECT_EQ(board.fxAsic.read8(0x05), 0u);
+
+    board.fxAsic.reverbMix = 0.0f;
+    board.fxAsic.reverbDecay = 0.1f;
+    auto writeMc = [&](uint8_t slot, uint32_t word) {
+        board.fxAsic.write8(0x00, static_cast<uint8_t>((word >> 8) & 0xFFu));
+        board.fxAsic.write8(0x01, static_cast<uint8_t>(word & 0xFFu));
+        board.fxAsic.write8(0x02, static_cast<uint8_t>((word >> 24) & 0xFFu));
+        board.fxAsic.write8(0x03, static_cast<uint8_t>((word >> 16) & 0xFFu));
+        board.fxAsic.write8(0x04, slot);
+    };
+    writeMc(0x00u, 0xD0000400u);
+    writeMc(0x01u, 0x10000005u);
+    writeMc(0x7Cu, 0x00000200u);
+    writeMc(0x7Fu, 0x08000300u);
+    EXPECT_EQ(board.fxAsic.configMode, 1u);
+    EXPECT_TRUE(board.fxAsic.reverbMix > 0.2f && board.fxAsic.reverbDecay > 0.5f);
+
+    // SG ASIC Card A fallback effEnd must not spill across 0xC00000 into Card B
+    std::vector<uint8_t> cardB(64u, 0x7Fu);
+    EXPECT_TRUE(board.loadQCard(1, cardB.data(), cardB.size(), false));
+    qs61::AlesisSgAsic sg(board.soundRom);
+    auto& v = sg.voices[0];
+    v.active = true;
+    v.startAddr = 0xBFFFFCu;
+    v.loopStart = 0xBFFFFCu;
+    v.endAddr = 0u; // forces fallback effEnd clamp
+    v.pos = 0xBFFFFCu;
+    v.phaseInc = 0x4000u;
+    v.ampTarget = 0xFFFFu;
+    v.ampCur = 65535.0f;
+    for (int i = 0; i < 16; ++i) {
+        float a = 0.0f, b = 0.0f;
+        sg.renderSample(board.fxAsic, 1.0f, a, b);
+    }
+    EXPECT_TRUE(v.pos < static_cast<double>(qs61::Qs61SoundRom::kCardBWordBase));
+}
+
 } // namespace
 
 int main() {
@@ -971,9 +1044,10 @@ int main() {
     testSoundFontBankParsingAndBounds();
     testQs61WaveMapCatalog();
     testQCardSlotIsolationAndPriority();
+    testBoardClockAndFxSafetyRegressions();
 
     if (gFailures == 0) {
-        std::printf("test_h8510: ALL 11 TESTS PASSED\n");
+        std::printf("test_h8510: ALL 12 TESTS PASSED\n");
         return 0;
     }
     std::printf("test_h8510: %d FAILURES\n", gFailures);

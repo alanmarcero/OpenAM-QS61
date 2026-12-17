@@ -2,7 +2,6 @@
 #include "Qs61WaveMap.h"
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -204,13 +203,25 @@ bool isVelocitySwitchedName(const char* name) noexcept {
     return std::strstr(name, "Vel") != nullptr || std::strstr(name, "VAtk") != nullptr;
 }
 
-constexpr bool isPianoTimbre(WaveTimbre t) noexcept {
-    return t == WaveTimbre::PianoGrandL || t == WaveTimbre::PianoGrandR
-        || t == WaveTimbre::PianoDarkL || t == WaveTimbre::PianoDarkR
-        || t == WaveTimbre::PianoBriteL || t == WaveTimbre::PianoBriteR
-        || t == WaveTimbre::PianoNoHammer || t == WaveTimbre::PianoSoft
-        || t == WaveTimbre::PianoTap || t == WaveTimbre::Spinet
-        || t == WaveTimbre::ToyPiano || t == WaveTimbre::PianoStretch;
+constexpr unsigned char toLowerAscii(unsigned char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + ('a' - 'A')) : c;
+}
+
+bool containsAsciiIcase(const std::string& haystack, const char* needle) noexcept {
+    const size_t nLen = std::strlen(needle);
+    if (nLen == 0u) return true;
+    if (nLen > haystack.size()) return false;
+    const size_t limit = haystack.size() - nLen;
+    for (size_t i = 0; i <= limit; ++i) {
+        size_t j = 0;
+        while (j < nLen
+               && toLowerAscii(static_cast<unsigned char>(haystack[i + j]))
+                  == static_cast<unsigned char>(needle[j])) {
+            ++j;
+        }
+        if (j == nLen) return true;
+    }
+    return false;
 }
 
 constexpr bool isDrumTimbre(WaveTimbre t) noexcept {
@@ -468,7 +479,10 @@ struct Sf2KeyRun {
 bool sameRunLayers(const Sf2KeyRun& a, const Sf2KeyRun& b, int nv) noexcept {
     for (int v = 0; v < nv; ++v) {
         if (a.layers[static_cast<size_t>(v)] == nullptr || b.layers[static_cast<size_t>(v)] == nullptr) {
-            return a.layers[static_cast<size_t>(v)] == b.layers[static_cast<size_t>(v)];
+            if (a.layers[static_cast<size_t>(v)] != b.layers[static_cast<size_t>(v)]) {
+                return false;
+            }
+            continue;
         }
         if (!sameSf2Sample(*a.layers[static_cast<size_t>(v)], *b.layers[static_cast<size_t>(v)])) {
             return false;
@@ -550,7 +564,7 @@ bool buildSf2WavePlan(const std::vector<Sf2Zone>& zones, int groupId, int waveId
         chosenSplits[0] = velSplits[velSplits.size() / 2u];
     }
     if (nv == 2) {
-        outPlan.velSplitWord = static_cast<uint16_t>((static_cast<uint16_t>(chosenSplits[0]) << 8) | 0x80u);
+        outPlan.velSplitWord = static_cast<uint16_t>((static_cast<uint32_t>(chosenSplits[0]) << 8) | 0x80u);
         velProbes[0] = std::max(1, static_cast<int>(chosenSplits[0]) / 2);
         velProbes[1] = std::min(127, (static_cast<int>(chosenSplits[0]) + 128) / 2);
     }
@@ -605,6 +619,11 @@ void computeFallbackTiming(WaveTimbre timbre, double rootMidi, bool isOneShot,
                            uint32_t& outLen, uint32_t& outLoopOff) noexcept {
     if (timbre == WaveTimbre::SilentNull) {
         outLen = 4u;
+        outLoopOff = 0u;
+        return;
+    }
+    if (!isOneShot && isDrumTimbre(timbre)) {
+        outLen = 24000u; // 0.5 s repeating hit for fallback rhythm-loop waves (tapered at 0)
         outLoopOff = 0u;
         return;
     }
@@ -1091,8 +1110,7 @@ void synthAcousticPiano(std::vector<double>& buf, double regMidi, double effF0,
             const double e = env[j];
             if (e < 1e-5) continue;
             sum += e * (0.50 * s1[j] + 0.26 * s2[j] + 0.24 * s3[j]);
-            const double nextE = e * envMul[j];
-            env[j] = (i >= 58000 && nextE < envFloor[j]) ? envFloor[j] : nextE;
+            env[j] = std::max(e * envMul[j], envFloor[j]);
 
             const double nc1 = c1[j] * dc1[j] - s1[j] * ds1[j];
             s1[j] = s1[j] * dc1[j] + c1[j] * ds1[j]; c1[j] = nc1;
@@ -1140,6 +1158,9 @@ double lockRateToLoop(double desiredHz, int loopLen) noexcept {
         return desiredHz;
     }
     const double loopFreq = kSampleRate / static_cast<double>(loopLen);
+    if (loopFreq > desiredHz * 1.5) {
+        return 0.0; // Avoid forcing rapid audio-rate FM inside short loops
+    }
     return std::max(1.0, std::round(desiredHz / loopFreq)) * loopFreq;
 }
 
@@ -1856,10 +1877,11 @@ Qs61SoundRom::~Qs61SoundRom() {
 }
 
 void Qs61SoundRom::bumpGeneration(std::atomic<uint32_t>& gen) noexcept {
-    const uint32_t next = gen.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-    if (next == 0u) {
-        gen.store(1u, std::memory_order_release);
-    }
+    uint32_t cur = gen.load(std::memory_order_relaxed);
+    uint32_t next = 1u;
+    do {
+        next = (cur + 1u == 0u) ? 1u : (cur + 1u);
+    } while (!gen.compare_exchange_weak(cur, next, std::memory_order_acq_rel, std::memory_order_relaxed));
 }
 
 void Qs61SoundRom::ensureWorkerStarted() {
@@ -1871,10 +1893,10 @@ void Qs61SoundRom::ensureWorkerStarted() {
 }
 
 void Qs61SoundRom::setAllowSyncSynthesis(bool allow) {
-    allowSyncSynthesis_ = allow;
     if (!allow) {
         ensureWorkerStarted();
     }
+    allowSyncSynthesis_ = allow;
 }
 
 void Qs61SoundRom::resetAsyncQueues() {
@@ -1893,9 +1915,9 @@ void Qs61SoundRom::resetAsyncQueues() {
 
 void Qs61SoundRom::clearCache() {
     resetAsyncQueues();
+    bumpGeneration(cacheGeneration_);
     cacheIndex_.clear();
     lruList_.clear();
-    bumpGeneration(cacheGeneration_);
 }
 
 void Qs61SoundRom::workerLoop() {
@@ -1909,25 +1931,36 @@ void Qs61SoundRom::workerLoop() {
             }
             job = pendingQueue_.front();
             pendingQueue_.pop_front();
-            if (job.epoch != workEpoch_.load(std::memory_order_acquire)) {
-                inFlightKeys_.erase(job.key);
-                doneCv_.notify_all();
-                continue;
-            }
             ++activeWorkerJobs_;
         }
 
-        SynthWaveCacheEntry entry = executeSynthJob(job);
+        SynthWaveCacheEntry entry{};
+        bool synthOk = false;
+        try {
+            entry = executeSynthJob(job);
+            synthOk = true;
+        } catch (...) {
+            synthOk = false;
+        }
 
         {
             std::lock_guard<std::mutex> lock(queueMutex_);
             --activeWorkerJobs_;
-            if (!stopWorker_ && job.epoch == workEpoch_.load(std::memory_order_acquire)) {
-                readyKeys_.insert(job.key);
-                readyQueue_.push_back(CompletedJob{ job.key, job.epoch, std::move(entry) });
-                readyCount_.fetch_add(1u, std::memory_order_release);
-            }
             if (job.epoch == workEpoch_.load(std::memory_order_acquire)) {
+                bool published = false;
+                if (synthOk && !stopWorker_) {
+                    try {
+                        readyKeys_.insert(job.key);
+                        readyQueue_.push_back(CompletedJob{ job.key, job.epoch, std::move(entry) });
+                        readyCount_.fetch_add(1u, std::memory_order_release);
+                        published = true;
+                    } catch (...) {
+                        readyKeys_.erase(job.key);
+                    }
+                }
+                if (!published) {
+                    dropEpoch_.fetch_add(1u, std::memory_order_release);
+                }
                 inFlightKeys_.erase(job.key);
             }
         }
@@ -1935,30 +1968,34 @@ void Qs61SoundRom::workerLoop() {
     }
 }
 
-void Qs61SoundRom::drainReadyQueue(bool blocking) {
+bool Qs61SoundRom::drainReadyQueue(bool blocking) {
     if (!blocking && readyCount_.load(std::memory_order_acquire) == 0u) {
-        return;
+        return false;
     }
     std::deque<CompletedJob> completed;
-    const uint32_t epoch = workEpoch_.load(std::memory_order_acquire);
+    uint32_t epoch = 0u;
     {
         std::unique_lock<std::mutex> lock(queueMutex_, std::defer_lock);
         if (blocking) {
             lock.lock();
         }
         if (!blocking && !lock.try_lock()) {
-            return;
+            return false;
         }
+        epoch = workEpoch_.load(std::memory_order_acquire);
         completed.swap(readyQueue_);
         readyKeys_.clear();
         readyCount_.store(0u, std::memory_order_release);
     }
+    bool inserted = false;
     for (CompletedJob& item : completed) {
         localPendingKeys_.erase(item.key);
         if (item.epoch != epoch) continue;
         if (cacheIndex_.find(item.key) != cacheIndex_.end()) continue;
         insertCacheEntry(item.key, std::move(item.entry));
+        inserted = true;
     }
+    return inserted;
 }
 
 void Qs61SoundRom::waitForPendingSynthesis() {
@@ -2010,7 +2047,8 @@ void Qs61SoundRom::registerZone(VirtualZoneInfo info) {
     const auto prevIt = virtualZonesByKey_.find(lpIt->second);
     if (prevIt != virtualZonesByKey_.end()) {
         const uint32_t prevLo = std::min(prevIt->second.startAddr, prevIt->second.loopStart);
-        if (hi - lo > prevIt->second.endAddr - prevLo) {
+        const uint32_t prevHi = (prevIt->second.endAddr > prevLo) ? prevIt->second.endAddr : (prevLo + 1u);
+        if (hi - lo > prevHi - prevLo) {
             lpIt->second = key;
         }
     }
@@ -2141,12 +2179,14 @@ void Qs61SoundRom::parseEpromEmbeddedHeaders(const uint8_t* eprom, size_t epromS
                     : std::clamp((static_cast<int>(keyLo) + static_cast<int>(keyHi)) / 2, 0, 127);
                 const int vel = (hdr.nv == 1) ? 110 : ((vIdx == 0) ? 64 : 115);
                 if (const Sf2Zone* z = pickBestSf2Zone(zones, midKey, vel, spec.isStereoRight)) {
-                    const double comp = std::clamp(kRefHwGain / hwGainLinear(epromGain), 0.7, 2.2);
+                    const double comp = (epromGain > 0u)
+                        ? std::clamp(kRefHwGain / hwGainLinear(epromGain), 0.7, 2.2)
+                        : 1.0;
                     info.hasSf2Zone = true;
                     info.sf2NeedsOverride = true;
                     info.sf2Zone = *z;
                     info.sf2EffectiveRoot = computeSf2EffectiveRoot(*z, spec, spec.drumNote, midKey);
-                    info.sf2GainScale = static_cast<float>(sf2AttenuationToGain(z->attenuationCb, spec.gainDb) * comp);
+                    info.sf2GainScale = static_cast<float>(static_cast<double>(sf2AttenuationToGain(z->attenuationCb, spec.gainDb)) * comp);
                 }
             }
             registerZone(std::move(info));
@@ -2363,7 +2403,7 @@ void Qs61SoundRom::prewarmCorePianoZones() {
     }
     for (const auto& kv : virtualZonesByKey_) {
         const VirtualZoneInfo& z = kv.second;
-        // Skip the 8 unused virtual GrndPianoR zones; firmware loads the 20 EPROM override zones (fixes N12).
+        // Skip the unused virtual GrndPianoR zone; firmware loads the 20 EPROM override zones.
         const bool isCorePiano = (z.groupId == 0)
             && (z.waveIdx == 1 || (z.waveIdx == 2 && z.isEpromOverride));
         if (isCorePiano) {
@@ -2429,7 +2469,7 @@ void Qs61SoundRom::loadExternalRom(const uint8_t* bytes, size_t len, bool little
 }
 
 void Qs61SoundRom::unloadExternalRom() {
-    internalExtRom_.bytes.clear();
+    std::vector<uint8_t>().swap(internalExtRom_.bytes);
     internalExtRom_.sampleCount = 0u;
     internalExtRom_.littleEndian = false;
     if (!epromCopy_.empty()) {
@@ -2458,7 +2498,7 @@ void Qs61SoundRom::unloadQCard(int slot) {
         return;
     }
     RomBank& bank = cardRom_[static_cast<size_t>(slot)];
-    bank.bytes.clear();
+    std::vector<uint8_t>().swap(bank.bytes);
     bank.sampleCount = 0u;
     bank.littleEndian = false;
     bumpGeneration(cacheGeneration_);
@@ -2487,6 +2527,14 @@ bool Qs61SoundRom::loadSoundFontMemory(const uint8_t* data, size_t len) {
         rebuildVirtualDirectory();
     }
     return ok;
+}
+
+void Qs61SoundRom::swapSoundFont(SoundFontBank& bank) {
+    clearCache();
+    std::swap(sf2_, bank);
+    if (!epromCopy_.empty()) {
+        rebuildVirtualDirectory();
+    }
 }
 
 void Qs61SoundRom::unloadSoundFont() {
@@ -2661,7 +2709,6 @@ Qs61SoundRom::SynthJob Qs61SoundRom::makeSynthJob(uint64_t key, uint32_t startAd
                                                   const VirtualZoneInfo* zone) const {
     SynthJob job{};
     job.key = key;
-    job.epoch = workEpoch_.load(std::memory_order_acquire);
     if (zone != nullptr) {
         job.timbre = zone->timbre;
         job.rootMidi = zone->rootMidi;
@@ -2671,7 +2718,6 @@ Qs61SoundRom::SynthJob Qs61SoundRom::makeSynthJob(uint64_t key, uint32_t startAd
         job.lpFine = zone->lpFine;
         job.epromGain = zone->epromGain;
         job.maxUpSemitones = zone->maxUpSemitones;
-        job.startAddr = zone->startAddr;
         job.loopStart = zone->loopStart;
         job.endAddr = zone->endAddr;
         job.baseAddr = std::min(zone->startAddr, zone->loopStart);
@@ -2679,14 +2725,13 @@ Qs61SoundRom::SynthJob Qs61SoundRom::makeSynthJob(uint64_t key, uint32_t startAd
         job.stereoRight = zone->stereoRight;
         job.isEpromOverride = zone->isEpromOverride;
         job.softVelocity = zone->softVelocity;
-        job.seed = zone->startAddr ^ static_cast<uint32_t>(zone->variation * 2654435761u);
+        job.seed = zone->startAddr ^ (static_cast<uint32_t>(zone->variation) * 2654435761u);
         return job;
     }
     const uint32_t effLoop = (loopStart < endAddr) ? loopStart : startAddr;
     job.timbre = inferTimbreFromHint(startAddr, isOneShot);
     job.rootMidi = 60.0;
     job.maxUpSemitones = 7.0;
-    job.startAddr = startAddr;
     job.loopStart = effLoop;
     job.endAddr = endAddr;
     job.baseAddr = std::min(startAddr, effLoop);
@@ -2712,15 +2757,27 @@ const SynthWaveCacheEntry* Qs61SoundRom::resolveVirtualWave(uint32_t startAddr, 
         return &it->second->entry;
     }
 
-    drainReadyQueue(false);
-    it = cacheIndex_.find(key);
-    if (it != cacheIndex_.end()) {
-        lruList_.splice(lruList_.begin(), lruList_, it->second);
-        return &it->second->entry;
+    if (drainReadyQueue(false)) {
+        it = cacheIndex_.find(key);
+        if (it != cacheIndex_.end()) {
+            lruList_.splice(lruList_.begin(), lruList_, it->second);
+            return &it->second->entry;
+        }
     }
 
     if (!hasExternalRom() && sf2_.isLoaded() && parent != nullptr && parent->hasSf2Zone) {
         return insertCacheEntry(key, buildSf2Entry(*parent));
+    }
+
+    if (!allowSyncSynthesis_) {
+        const uint32_t curDrop = dropEpoch_.load(std::memory_order_acquire);
+        if (curDrop != lastDropEpoch_) {
+            localPendingKeys_.clear();
+            lastDropEpoch_ = curDrop;
+        }
+        if (localPendingKeys_.find(key) != localPendingKeys_.end()) {
+            return nullptr;
+        }
     }
 
     SynthJob job = makeSynthJob(key, startAddr, loopStart, endAddr, isOneShot, parent);
@@ -2728,11 +2785,9 @@ const SynthWaveCacheEntry* Qs61SoundRom::resolveVirtualWave(uint32_t startAddr, 
         localPendingKeys_.erase(key);
         return insertCacheEntry(key, executeSynthJob(job));
     }
-
-    if (localPendingKeys_.find(key) != localPendingKeys_.end()) {
+    if (!workerThread_.joinable()) {
         return nullptr;
     }
-    ensureWorkerStarted();
     std::unique_lock<std::mutex> lock(queueMutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
         return nullptr;
@@ -2741,9 +2796,17 @@ const SynthWaveCacheEntry* Qs61SoundRom::resolveVirtualWave(uint32_t startAddr, 
         localPendingKeys_.insert(key);
         return nullptr;
     }
+    if (pendingQueue_.size() >= kMaxPendingJobs) {
+        return nullptr;
+    }
     job.epoch = workEpoch_.load(std::memory_order_acquire);
-    inFlightKeys_.insert(key);
     pendingQueue_.push_back(job);
+    try {
+        inFlightKeys_.insert(key);
+    } catch (...) {
+        pendingQueue_.pop_back();
+        throw;
+    }
     localPendingKeys_.insert(key);
     lock.unlock();
     queueCv_.notify_one();
@@ -2768,9 +2831,7 @@ float Qs61SoundRom::readSample(int sampleIndex, uint32_t startAddr, uint32_t loo
 
 WaveTimbre Qs61SoundRom::inferTimbreFromHint(uint32_t startAddr, bool isOneShot) const {
     if (isOneShot) return WaveTimbre::DrumKick;
-    std::string h = hintCategory;
-    std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    auto has = [&](const char* s) { return h.find(s) != std::string::npos; };
+    auto has = [&](const char* s) noexcept { return containsAsciiIcase(hintCategory, s); };
     if (has("piano") || has("stereo") || has("88")) return WaveTimbre::PianoGrandL;
     if (has("road") || has("tine")) return WaveTimbre::RhodesBrite;
     if (has("wurl")) return WaveTimbre::Wurly;
@@ -2815,8 +2876,9 @@ SynthWaveCacheEntry Qs61SoundRom::executeSynthJob(const SynthJob& job) {
     entry.isOneShot = job.isOneShot;
 
     if (job.timbre == WaveTimbre::SilentNull) {
-        entry.samples.resize(static_cast<size_t>(std::min(length, 64)), 0);
-        entry.length = static_cast<int>(entry.samples.size());
+        static constexpr int16_t kSilence[64]{};
+        entry.externalPtr = kSilence;
+        entry.length = std::min(length, 64);
         entry.loopStartOffset = 0;
         entry.loopLength = 0;
         entry.isOneShot = true;
@@ -2897,7 +2959,7 @@ void Qs61SoundRom::synthesizeZone(std::vector<int16_t>& out, WaveTimbre timbre, 
     const bool isEpromPianoR = isEpromOverride && timbre == WaveTimbre::PianoGrandR;
     const double playRate = std::clamp(std::pow(2.0, (midKey - rootMidi) / 12.0), 0.25, 2.0);
     const double regMidi = isEpromPianoR ? midKey : rootMidi;
-    const double pianoDecayRate = isEpromPianoR ? playRate : 1.0;
+    const double pianoDecayRate = isEpromPianoR ? (1.0 / playRate) : 1.0;
 
     const double maxHarmFreq = std::max(atkF0 * 1.001, kMaxHarmCeilingHz / std::pow(2.0, std::clamp(maxUpSemitones, 0.0, 12.0) / 12.0));
     std::vector<double> buf(static_cast<size_t>(len), 0.0);
@@ -2946,7 +3008,7 @@ void Qs61SoundRom::synthesizeZone(std::vector<int16_t>& out, WaveTimbre timbre, 
     }
 
     double normScale = (maxAbs > 1e-5) ? (0.92 / maxAbs) : 0.0;
-    if (isPianoTimbre(timbre) && (timbre == WaveTimbre::PianoGrandL || timbre == WaveTimbre::PianoGrandR) && maxAbs > 1e-5) {
+    if ((timbre == WaveTimbre::PianoGrandL || timbre == WaveTimbre::PianoGrandR) && maxAbs > 1e-5) {
         // Normalize RMS over the same wall-clock played window (~300 ms) so ~27.7 kHz EPROM GrndPianoR zones
         // match 48 kHz GrndPianoL across the keyboard, then compensate per-zone EPROM dw1[7:2] gain.
         const int rmsWin = std::clamp(static_cast<int>(std::lround(14400.0 * playRate)), std::min(len, 2048), len);

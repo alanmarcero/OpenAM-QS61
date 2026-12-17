@@ -171,7 +171,7 @@ private:
         addToggle("Turbo MIDI (vs Authentic 31.25 kbps UART)", settings_.rt.turboMidi, [this](bool v) {
             settings_.rt.turboMidi = v; emitChange();
         });
-        if (auto *mc = addToggle("CPU Multicore (N/A: single-core H8/510)", settings_.rt.multicoreEnabled, [this](bool v) {
+        if (auto *mc = addToggle("CPU Multicore (N/A: single-core H8/510)", false, [this](bool v) {
             settings_.rt.multicoreEnabled = v; emitChange();
         })) {
             mc->setEnabled(false);

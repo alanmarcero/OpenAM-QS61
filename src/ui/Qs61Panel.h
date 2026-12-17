@@ -13,7 +13,7 @@ namespace qs61ui {
 
 bool hasRomImageExtension(const juce::String& lowerNameOrExt);
 bool pressQwertyKey(const juce::KeyPress& key, std::array<bool, 128>& notesDown, AlesisQs61Processor& proc);
-bool syncQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc);
+bool syncQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc, bool isKeyDown);
 void releaseQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc);
 
 /**

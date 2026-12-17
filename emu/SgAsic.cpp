@@ -1,5 +1,6 @@
 #include "SgAsic.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 
@@ -70,9 +71,20 @@ uint16_t floatToPcm16(float sample) {
     return static_cast<uint16_t>(pcm);
 }
 
+uint32_t regionLimitForAddr(uint32_t startAddr) noexcept {
+    if (startAddr < Qs61SoundRom::kInternalWordLimit) {
+        return Qs61SoundRom::kInternalWordLimit;
+    }
+    if (startAddr < Qs61SoundRom::kCardBWordBase) {
+        return Qs61SoundRom::kCardBWordBase;
+    }
+    return Qs61SoundRom::kAddressWordLimit;
+}
+
 VoiceBounds computeVoiceBounds(const SgVoiceState& v) noexcept {
     const uint32_t actualEnd = (0u - v.endAddr) & 0xFFFFFFu;
-    const uint32_t effEnd = (actualEnd > v.startAddr) ? actualEnd : (v.startAddr + 16384u);
+    const uint32_t regionLimit = regionLimitForAddr(v.startAddr);
+    const uint32_t effEnd = (actualEnd > v.startAddr) ? actualEnd : std::min(v.startAddr + 16384u, regionLimit);
     // Allow negative loop offsets (loopStart < startAddr) used by firmware 0x002EBD..0x002ED5
     const uint32_t effLoopStart = (v.loopStart < effEnd) ? v.loopStart : v.startAddr;
     const uint32_t minAddr = std::min(v.startAddr, effLoopStart);
@@ -80,18 +92,26 @@ VoiceBounds computeVoiceBounds(const SgVoiceState& v) noexcept {
     return { effEnd, effLoopStart, minAddr, lastIdx };
 }
 
-uint32_t prevSampleIdx(const SgVoiceState& v, const VoiceBounds& b, uint32_t idx0) noexcept {
-    if (!v.isOneShot && v.hasLooped && idx0 == b.effLoopStart) {
+uint32_t prevSampleIdx(bool isOneShot, bool hasLooped, const VoiceBounds& b, uint32_t idx0) noexcept {
+    if (!isOneShot && hasLooped && idx0 == b.effLoopStart) {
         return b.lastIdx;
     }
     return (idx0 > b.minAddr) ? (idx0 - 1u) : b.minAddr;
 }
 
-uint32_t nextSampleIdx(const SgVoiceState& v, const VoiceBounds& b, uint32_t cur) noexcept {
+uint32_t nextSampleIdx(bool isOneShot, const VoiceBounds& b, uint32_t cur) noexcept {
     if (cur + 1u < b.effEnd) {
         return cur + 1u;
     }
-    return v.isOneShot ? b.effEnd : b.effLoopStart;
+    return isOneShot ? b.effEnd : b.effLoopStart;
+}
+
+void clearVoiceCacheAndOverride(SgVoiceState& v) noexcept {
+    v.cachedWave = nullptr;
+    v.overridePos = 0.0;
+    v.overrideHasLooped = false;
+    v.overrideInitialized = false;
+    v.lpFineActive = false;
 }
 
 float readVoiceSample(uint32_t idx, uint32_t effEnd, bool isOneShot, bool useExternal,
@@ -177,26 +197,25 @@ double computeOverrideStep(const SgVoiceState& v, const OverrideView& ov, double
     return step * ov.pitchScale * (v.lpFineActive ? ov.loopPitchUndo : 1.0);
 }
 
+VoiceBounds makeOverrideBounds(const OverrideView& ov) noexcept {
+    const uint32_t lastIdx = (ov.loopEnd > 0u) ? (ov.loopEnd - 1u) : 0u;
+    return { ov.loopEnd, ov.loopStart, 0u, lastIdx };
+}
+
 float readOverrideSample(const OverrideView& ov, uint32_t idx) noexcept {
-    if (idx >= ov.len || (ov.isOneShot && idx >= ov.loopEnd)) {
+    if (idx >= ov.len) {
         return 0.0f;
     }
     return static_cast<float>(ov.data[idx]) * (ov.gain * (1.0f / 32768.0f));
 }
 
 float sampleOverrideCubic(const SgVoiceState& v, const OverrideView& ov) noexcept {
-    const uint32_t lastIdx = (ov.loopEnd > 0u) ? (ov.loopEnd - 1u) : 0u;
-    const double safePos = std::clamp(v.overridePos, 0.0, static_cast<double>(lastIdx));
+    const VoiceBounds ob = makeOverrideBounds(ov);
+    const double safePos = std::clamp(v.overridePos, 0.0, static_cast<double>(ob.lastIdx));
     const uint32_t idx0 = static_cast<uint32_t>(safePos);
-    const uint32_t idxM1 = (!ov.isOneShot && v.overrideHasLooped && idx0 == ov.loopStart)
-        ? lastIdx
-        : ((idx0 > 0u) ? (idx0 - 1u) : 0u);
-    const auto nextIdx = [&](uint32_t cur) noexcept {
-        if (cur + 1u < ov.loopEnd) return cur + 1u;
-        return ov.isOneShot ? ov.loopEnd : ov.loopStart;
-    };
-    const uint32_t idx1 = nextIdx(idx0);
-    const uint32_t idx2 = nextIdx(idx1);
+    const uint32_t idxM1 = prevSampleIdx(ov.isOneShot, v.overrideHasLooped, ob, idx0);
+    const uint32_t idx1 = nextSampleIdx(ov.isOneShot, ob, idx0);
+    const uint32_t idx2 = nextSampleIdx(ov.isOneShot, ob, idx1);
     const float frac = static_cast<float>(std::clamp(v.overridePos - static_cast<double>(idx0), 0.0, 1.0));
     return catmullRom(readOverrideSample(ov, idxM1),
                       readOverrideSample(ov, idx0),
@@ -233,9 +252,9 @@ float sampleVoiceCubic(const SgVoiceState& v, const VoiceBounds& b,
     const double safePos = std::clamp(
         v.pos, static_cast<double>(b.minAddr), static_cast<double>(b.lastIdx));
     const uint32_t idx0 = static_cast<uint32_t>(safePos);
-    const uint32_t idxM1 = prevSampleIdx(v, b, idx0);
-    const uint32_t idx1 = nextSampleIdx(v, b, idx0);
-    const uint32_t idx2 = nextSampleIdx(v, b, idx1);
+    const uint32_t idxM1 = prevSampleIdx(v.isOneShot, v.hasLooped, b, idx0);
+    const uint32_t idx1 = nextSampleIdx(v.isOneShot, b, idx0);
+    const uint32_t idx2 = nextSampleIdx(v.isOneShot, b, idx1);
     const float frac = static_cast<float>(std::clamp(v.pos - static_cast<double>(idx0), 0.0, 1.0));
 
     const float ym1 = readVoiceSample(idxM1, b.effEnd, v.isOneShot, useExternal, soundRom, v.cachedWave);
@@ -251,31 +270,33 @@ bool advanceVoicePos(SgVoiceState& v, const VoiceBounds& b, double step) noexcep
 }
 
 bool stepVoiceWaveform(SgVoiceState& v, const VoiceBounds& bounds, double step,
-                       bool useExternalVoice, const Qs61SoundRom& soundRom,
+                       bool useExternalVoice, const Qs61SoundRom& soundRom, uint32_t cacheGen,
                        float& outRaw) {
     outRaw = 0.0f;
+    bool atEnd = false;
+    bool reachedEnd = false;
     OverrideView ov{};
-    if (makeOverrideView(v, useExternalVoice, soundRom.cacheGeneration(), ov)) {
+    const bool hasOverride = makeOverrideView(v, useExternalVoice, cacheGen, ov);
+    if (hasOverride) {
         initOverridePosIfNeeded(v, bounds, ov);
-        const bool atEnd = ov.isOneShot && v.overridePos >= static_cast<double>(ov.loopEnd);
-        bool reachedEnd = false;
+        atEnd = ov.isOneShot && v.overridePos >= static_cast<double>(ov.loopEnd);
         if (!atEnd) {
             outRaw = sampleOverrideCubic(v, ov);
             reachedEnd = advanceOverridePos(v, ov, computeOverrideStep(v, ov, step));
         }
-        advanceVoicePos(v, bounds, step);
-        if (atEnd || reachedEnd) {
-            v.pos = static_cast<double>(bounds.effEnd);
-            v.ampTarget = 0;
+        if (!atEnd && !reachedEnd) {
+            advanceVoicePos(v, bounds, step);
+            if (ov.isOneShot && v.pos >= static_cast<double>(bounds.effEnd)) {
+                v.pos = static_cast<double>(bounds.lastIdx);
+            }
         }
-        return reachedEnd;
     }
-
-    const bool atEnd = v.isOneShot && v.pos >= static_cast<double>(bounds.effEnd);
-    bool reachedEnd = false;
-    if (!atEnd) {
-        outRaw = sampleVoiceCubic(v, bounds, useExternalVoice, soundRom);
-        reachedEnd = advanceVoicePos(v, bounds, step);
+    if (!hasOverride) {
+        atEnd = v.isOneShot && v.pos >= static_cast<double>(bounds.effEnd);
+        if (!atEnd) {
+            outRaw = sampleVoiceCubic(v, bounds, useExternalVoice, soundRom);
+            reachedEnd = advanceVoicePos(v, bounds, step);
+        }
     }
     if (atEnd || reachedEnd) {
         v.pos = static_cast<double>(bounds.effEnd);
@@ -320,7 +341,7 @@ void AlesisSgAsic::reset() {
 
 void AlesisSgAsic::invalidateVoiceCaches() {
     for (auto& v : voices) {
-        v.cachedWave = nullptr;
+        clearVoiceCacheAndOverride(v);
     }
 }
 
@@ -390,11 +411,11 @@ void AlesisSgAsic::captureDeclickFraction(SgVoiceState& v, float fraction) {
     if (std::fabs(drop) < 1e-12f) {
         return;
     }
-    const PanGains pan = decodePanGains(v.routeReg);
+    const PanGains pan = decodePanGains(v.lastRouteReg);
     addDeclick(declickL_, drop * pan.left);
     addDeclick(declickR_, drop * pan.right);
-    if (v.panReg != 0u) {
-        addDeclick(declickFx_[decodeFxBus(v.routeReg)], drop * computeFxSend(v.panReg));
+    if (v.lastPanReg != 0u) {
+        addDeclick(declickFx_[decodeFxBus(v.lastRouteReg)], drop * computeFxSend(v.lastPanReg));
     }
 }
 
@@ -411,9 +432,9 @@ uint32_t AlesisSgAsic::readVoiceRomWords(const SgVoiceState& v, uint32_t idx0) c
     }
     OverrideView ov{};
     if (v.overrideInitialized && makeOverrideView(v, false, gen, ov)) {
-        const uint32_t lastIdx = (ov.loopEnd > 0u) ? (ov.loopEnd - 1u) : 0u;
-        const uint32_t o0 = static_cast<uint32_t>(std::clamp(v.overridePos, 0.0, static_cast<double>(lastIdx)));
-        const uint32_t o1 = (o0 + 1u < ov.loopEnd) ? (o0 + 1u) : (ov.isOneShot ? ov.loopEnd : ov.loopStart);
+        const VoiceBounds ob = makeOverrideBounds(ov);
+        const uint32_t o0 = static_cast<uint32_t>(std::clamp(v.overridePos, 0.0, static_cast<double>(ob.lastIdx)));
+        const uint32_t o1 = nextSampleIdx(ov.isOneShot, ob, o0);
         const uint32_t w0 = floatToPcm16(readOverrideSample(ov, o0));
         const uint32_t w1 = floatToPcm16(readOverrideSample(ov, o1));
         return (w0 << 16) | w1;
@@ -441,6 +462,8 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             if (en && !voice.active) {
                 voice.filterZ1 = 0.0f;
                 voice.lastSample = 0.0f;
+                voice.lastRouteReg = voice.routeReg;
+                voice.lastPanReg = voice.panReg;
                 voice.stealPolls = 0;
             }
             if (!en && voice.active && (voice.ampCur > 0.0f || voice.lastSample != 0.0f)) {
@@ -463,11 +486,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             v.pos = static_cast<double>(addr);
             v.hasLooped = false;
             v.stealPolls = 0;
-            v.cachedWave = nullptr;
-            v.overridePos = 0.0;
-            v.overrideHasLooped = false;
-            v.overrideInitialized = false;
-            v.lpFineActive = false;
+            clearVoiceCacheAndOverride(v);
             updateOneShotFlag(v);
             break;
         }
@@ -499,12 +518,12 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
         }
         case 0x09:
             v.loopStart = readLatch24();
-            v.cachedWave = nullptr;
+            clearVoiceCacheAndOverride(v);
             updateOneShotFlag(v);
             break;
         case 0x0A:
             v.endAddr = readLatch24();
-            v.cachedWave = nullptr;
+            clearVoiceCacheAndOverride(v);
             updateOneShotFlag(v);
             break;
         case 0x0C:
@@ -576,11 +595,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             v.phaseInc = 0;
             v.hasLooped = false;
             v.stealPolls = 0;
-            v.cachedWave = nullptr;
-            v.overridePos = 0.0;
-            v.overrideHasLooped = false;
-            v.overrideInitialized = false;
-            v.lpFineActive = false;
+            clearVoiceCacheAndOverride(v);
             break;
         case 0x42: {
             const bool wasFastSteal = isFastStealActive(v);
@@ -606,11 +621,8 @@ void AlesisSgAsic::updateOneShotFlag(SgVoiceState& v) {
         v.isOneShot = false;
         return;
     }
-    const uint32_t effLoopStart = (v.loopStart < actualEnd) ? v.loopStart : v.startAddr;
-    const uint32_t minAddr = std::min(v.startAddr, effLoopStart);
-    const uint32_t span = (actualEnd > minAddr) ? (actualEnd - minAddr) : 0u;
     const uint32_t loopLen = (actualEnd > v.loopStart) ? (actualEnd - v.loopStart) : 0u;
-    v.isOneShot = (span > 0u && loopLen <= 8u);
+    v.isOneShot = (loopLen <= 8u);
 }
 
 void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& outL, float& outR) {
@@ -642,39 +654,56 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         const float rampCoeff = ((v.routeReg & 0x03u) == 0x01u) ? kFastRampCoeff : kNormalRampCoeff;
         v.ampCur += (static_cast<float>(v.ampTarget) - v.ampCur) * rampCoeff;
         v.filterCur += (static_cast<float>(v.filterTarget) - v.filterCur) * rampCoeff;
+        if (v.filterTarget == 0 && v.filterCur < 1e-20f) {
+            v.filterCur = 0.0f;
+        }
 
         const bool useExternalVoice = useExternal || v.startAddr >= Qs61SoundRom::kInternalWordLimit;
         const VoiceBounds bounds = computeVoiceBounds(v);
         const double step = static_cast<double>(v.phaseInc) * invUnity;
 
+        uint32_t cacheGen = useExternalVoice ? 0u : soundRom_.cacheGeneration();
+
         if (v.ampCur < 1.0f && v.ampTarget == 0) {
             v.ampCur = 0.0f;
             v.lastSample = 0.0f;
+            bool overrideFinished = false;
             OverrideView ov{};
-            if (v.overrideInitialized && makeOverrideView(v, useExternalVoice, soundRom_.cacheGeneration(), ov)) {
-                advanceOverridePos(v, ov, computeOverrideStep(v, ov, step));
+            if (v.overrideInitialized && makeOverrideView(v, useExternalVoice, cacheGen, ov)) {
+                const bool alreadyAtEnd = ov.isOneShot && v.overridePos >= static_cast<double>(ov.loopEnd);
+                overrideFinished = alreadyAtEnd || advanceOverridePos(v, ov, computeOverrideStep(v, ov, step));
             }
-            advanceVoicePos(v, bounds, step);
+            if (overrideFinished) {
+                v.pos = static_cast<double>(bounds.effEnd);
+            }
+            if (!overrideFinished) {
+                advanceVoicePos(v, bounds, step);
+                if (v.overrideInitialized && ov.isOneShot && v.pos >= static_cast<double>(bounds.effEnd)) {
+                    v.pos = static_cast<double>(bounds.lastIdx);
+                }
+            }
             applyOnePoleFilter(v, 0.0f);
             continue;
         }
 
-        if (!useExternalVoice) {
-            const uint32_t gen = soundRom_.cacheGeneration();
-            if (v.cachedWave == nullptr || v.cachedGen != gen) {
-                v.cachedWave = soundRom_.resolveVirtualWave(
-                    v.startAddr, bounds.effLoopStart, bounds.effEnd, v.isOneShot);
-                v.cachedGen = soundRom_.cacheGeneration();
-            }
+        const bool oneShotDone = v.isOneShot && !v.overrideInitialized
+            && v.pos >= static_cast<double>(bounds.effEnd);
+        if (!useExternalVoice && !oneShotDone && (v.cachedWave == nullptr || v.cachedGen != cacheGen)) {
+            v.cachedWave = soundRom_.resolveVirtualWave(
+                v.startAddr, bounds.effLoopStart, bounds.effEnd, v.isOneShot);
+            cacheGen = soundRom_.cacheGeneration();
+            v.cachedGen = cacheGen;
         }
 
         float raw = 0.0f;
-        const bool reachedOneShotEnd = stepVoiceWaveform(v, bounds, step, useExternalVoice, soundRom_, raw);
+        const bool reachedOneShotEnd = stepVoiceWaveform(v, bounds, step, useExternalVoice, soundRom_, cacheGen, raw);
 
         const float y1 = applyOnePoleFilter(v, raw);
         const float amp = v.ampCur * (kVoiceGain / 65535.0f);
         const float sig = y1 * amp;
         v.lastSample = sig;
+        v.lastRouteReg = v.routeReg;
+        v.lastPanReg = v.panReg;
 
         const PanGains pan = decodePanGains(v.routeReg);
         v.isAux = pan.isAux;
@@ -730,7 +759,7 @@ SgAsicSnapshot AlesisSgAsic::snapshot() const {
         dst.startAddr = v.startAddr;
         dst.loopStart = v.loopStart;
         dst.endAddr = v.endAddr;
-        dst.pos = static_cast<uint32_t>(std::floor(v.pos));
+        dst.pos = static_cast<uint32_t>(std::floor(std::max(0.0, v.pos)));
         dst.phaseInc = v.phaseInc;
         dst.filterCur = static_cast<uint16_t>(std::clamp(static_cast<int>(std::lround(v.filterCur)), 0, 65535));
         dst.ampCur = static_cast<uint16_t>(std::clamp(static_cast<int>(std::lround(v.ampCur)), 0, 65535));

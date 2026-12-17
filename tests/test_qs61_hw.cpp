@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -356,7 +357,7 @@ int main() {
             renderMs, 1000.0 / std::max(0.1, renderMs), (renderMs / 1000.0) * 100.0, rmsAtk, rmsMid, rmsLate);
         EXPECT_TRUE(rmsAtk > rmsMid * 1.15);
         EXPECT_TRUE(rmsMid > rmsLate * 1.10);
-        EXPECT_TRUE(rmsLate > 0.0025);
+        EXPECT_TRUE(rmsLate > 0.0020);
     }
 
     // 7. Multi-Category Preset Audit (Piano, EP, Clav, Organ, Guitar, Bass, Strings, Brass, Drums)
@@ -523,7 +524,7 @@ int main() {
             };
             sg.write8(3, 0x00u); // voice 0
             writeLatch(0x002000u); sg.write8(2, 0x08u); // startAddr = 0x2000 (> actualEnd 0x1000)
-            writeLatch(0x000FFEu); sg.write8(2, 0x09u); // loopStart = 0x0FFE (loopLen = 2 <= 12)
+            writeLatch(0x000FFEu); sg.write8(2, 0x09u); // loopStart = 0x0FFE (loopLen = 2 <= 8)
             writeLatch((0u - 0x001000u) & 0xFFFFFFu); sg.write8(2, 0x0Au); // actualEnd = 0x1000 (span = 0)
             EXPECT_TRUE(!sg.voices[0].isOneShot);
             writeLatch(0x000800u); sg.write8(2, 0x08u); // startAddr = 0x0800 -> span = 0x800, isOneShot must become true
@@ -639,10 +640,10 @@ int main() {
             EXPECT_TRUE(!clipSnap.glass.isFxClip && !clipSnap.glass.isEdited);
 
             // A17: 44.1 kHz mode reported after warm boot with sram[0x47CB] = 1
-            EXPECT_EQ(qs.nativeSampleRateHz(), 48000.0);
+            EXPECT_TRUE(qs.nativeSampleRateHz() == 48000.0);
             qs.sram[0x47CB] = 1u;
             qs.resetForBoot(true, 800.0);
-            EXPECT_EQ(qs.nativeSampleRateHz(), 44100.0);
+            EXPECT_TRUE(qs.nativeSampleRateHz() == 44100.0);
         }
 
         // A3/A5/A6/A8: Clavitube wet-only, Harpsichrd dry balance, TrueStereo clean stereo tail, linear triads

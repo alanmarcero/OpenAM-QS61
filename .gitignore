@@ -20,6 +20,8 @@ Thumbs.db
 *.ROM
 *.img
 *.IMG
+*.srom
+*.SROM
 *.zip
 *.syx
 *.wav

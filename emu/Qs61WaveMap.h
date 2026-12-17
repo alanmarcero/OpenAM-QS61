@@ -22,28 +22,7 @@ namespace qs61 {
  *    in FluidR3_GM.sf2. Callers targeting minimal GM1-only SoundFonts should
  *    query bank 128 with fallbackBank0 = false and fall back to (128, 0).
  *
- * timbreHint mirrors qs61::WaveTimbre in VirtualSoundRom.h (0..80):
- *    0=PianoGrandL       1=PianoGrandR       2=PianoDarkL        3=PianoDarkR
- *    4=PianoBriteL       5=PianoBriteR       6=PianoNoHammer     7=PianoSoft
- *    8=PianoTap          9=Spinet           10=ToyPiano         11=PianoStretch
- *   12=RhodesBrite      13=RhodesDark       14=RhodesSoft       15=Wurly
- *   16=FmPiano          17=FmTines          18=Clavinet         19=Harpsichord
- *   20=Marimba          21=Vibes            22=Xylophone        23=Celesta
- *   24=TubularBell      25=Glockenspiel     26=OrganB3Full      27=OrganB3Perc
- *   28=OrganRock        29=OrganJazz        30=OrganPipe        31=Accordion
- *   32=NylonGuitar      33=SteelGuitar      34=CleanGuitar      35=MutedGuitar
- *   36=OverdriveGuitar  37=DistGuitar       38=Harp             39=Sitar
- *   40=Koto             41=UprightBass      42=FingerBass       43=PickBass
- *   44=FretlessBass     45=SlapBass         46=SynthBass        47=StringsEnsemble
- *   48=StringsSolo      49=Pizzicato        50=BrassSection     51=Trumpet
- *   52=FrenchHorn       53=SynthBrass       54=Flute            55=Clarinet
- *   56=Saxophone        57=SuperSaw         58=AnalogSaw        59=PwmPulse
- *   60=SyncLead         61=WarmPad          62=SoftChirp        63=SoftRez
- *   64=DigitalBell      65=FormantWave      66=TriangleWave     67=SineWave
- *   68=ChoirAah         69=ChoirOoh         70=NoiseWind        71=SfxSweep
- *   72=DrumKick         73=DrumSnare        74=DrumTom          75=DrumHatClosed
- *   76=DrumHatOpen      77=DrumCrash        78=DrumPerc         79=HatBeatLoop
- *   80=SilentNull
+ * timbreHint mirrors qs61::WaveTimbre in VirtualSoundRom.h (0..80, see detail::k* below).
  */
 struct Qs61WaveSpec {
     const char* name;      // <= 10-char QS6.1 display name

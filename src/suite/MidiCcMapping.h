@@ -153,10 +153,14 @@ public:
         }
 
         const float rawNorm = static_cast<float>(std::clamp(value, 0, 127)) / 127.0f;
+        bool matched = false;
         bool applied = false;
         for (const auto &entry : entries_) {
             auto binding = entry->binding.load();
             if (binding.cc != cc)
+                continue;
+            matched = true;
+            if (entry->locked.load(std::memory_order_relaxed))
                 continue;
             const auto rng = entry->range.load();
             float shaped = rawNorm;
@@ -171,7 +175,7 @@ public:
         }
         if (applied)
             revision_.fetch_add(1, std::memory_order_relaxed);
-        return applied;
+        return matched;
     }
 
     std::uint32_t revision() const noexcept { return revision_.load(std::memory_order_relaxed); }
