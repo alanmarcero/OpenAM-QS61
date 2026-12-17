@@ -25,12 +25,16 @@ void AlesisFxAsic::reset() {
     frameSyncBit = 0;
     configMode = 0;
     muted = false;
+    clearAudioState();
+    chorusPhase_ = 0.0f;
+}
+
+void AlesisFxAsic::clearAudioState() {
     chorusBufL_.fill(0.0f);
     chorusBufR_.fill(0.0f);
     std::fill(delayBufL_.begin(), delayBufL_.end(), 0.0f);
     std::fill(delayBufR_.begin(), delayBufR_.end(), 0.0f);
     chorusIdx_ = 0;
-    chorusPhase_ = 0.0f;
     delayIdx_ = 0;
     busLevels.fill(0.0f);
     for (auto& c : combsL_) c.reset();
@@ -111,8 +115,10 @@ void AlesisFxAsic::processSample(
     const int dSampL = std::clamp(delaySamplesL, 1, 47999);
     const int dSampR = std::clamp(delaySamplesR, 1, 47999);
     const float dFb = std::clamp(delayFeedback, -0.98f, 0.98f);
-    const int dReadL = (delayIdx_ - dSampL + 48000) % 48000;
-    const int dReadR = (delayIdx_ - dSampR + 48000) % 48000;
+    int dReadL = delayIdx_ - dSampL;
+    if (dReadL < 0) dReadL += 48000;
+    int dReadR = delayIdx_ - dSampR;
+    if (dReadR < 0) dReadR += 48000;
     const float dOutL = delayBufL_[static_cast<size_t>(dReadL)];
     const float dOutR = delayBufR_[static_cast<size_t>(dReadR)];
     float nextDL = send1L + dOutR * dFb;
@@ -141,8 +147,8 @@ void AlesisFxAsic::processSample(
     }
 
     // 4. Bus 3: Warm Overdrive
-    const float odL = std::tanh(send3L * 2.2f) * 0.6f;
-    const float odR = std::tanh(send3R * 2.2f) * 0.6f;
+    const float odL = (send3L != 0.0f) ? (std::tanh(send3L * 2.2f) * 0.6f) : 0.0f;
+    const float odR = (send3R != 0.0f) ? (std::tanh(send3R * 2.2f) * 0.6f) : 0.0f;
 
     const float wetScale = muted ? 0.0f : fxWetScale;
     const float mixL = dryL + wetScale * (chOutL * chorusMix + dOutL * delayMix + rL * reverbMix + odL * 0.35f);

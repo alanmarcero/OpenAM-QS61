@@ -30,12 +30,14 @@ int H8500Frt::divider() const {
 }
 
 void H8500Frt::step(int cycles) {
-    const int div = divider();
-    if (div == 0) return;
+    const uint8_t c = tcr & 3u;
+    if (c == 3u) return;
+    static constexpr uint8_t kShift[3] = { 2, 3, 5 };
+    const int sh = kShift[c];
     subCycles_ += cycles;
-    const int ticks = subCycles_ / div;
+    const int ticks = subCycles_ >> sh;
     if (ticks <= 0) return;
-    subCycles_ -= ticks * div;
+    subCycles_ &= (1 << sh) - 1;
 
     int rem = ticks;
     while (rem > 0) {
@@ -149,12 +151,14 @@ int H8500Timer8::divider() const {
 }
 
 void H8500Timer8::step(int cycles) {
-    const int div = divider();
-    if (div == 0) return;
+    const uint8_t c = tcr & 7u;
+    if (c == 0u || c > 3u) return;
+    static constexpr uint8_t kShift[3] = { 3, 6, 10 };
+    const int sh = kShift[c - 1u];
     subCycles_ += cycles;
-    const int ticks = subCycles_ / div;
+    const int ticks = subCycles_ >> sh;
     if (ticks <= 0) return;
-    subCycles_ -= ticks * div;
+    subCycles_ &= (1 << sh) - 1;
 
     const int cclr = (tcr >> 3) & 3;
     for (int i = 0; i < ticks; ++i) {

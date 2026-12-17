@@ -210,6 +210,7 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
     float s3L = 0.0f, s3R = 0.0f;
 
     const bool useExternal = soundRom_.hasExternalRom();
+    const double invUnity = (pitchUnity > 0.0) ? (1.0 / pitchUnity) : (1.0 / 16384.0);
 
     for (int i = 0; i < 64; ++i) {
         SgVoiceState& v = voices[static_cast<size_t>(i)];
@@ -230,10 +231,10 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         const uint32_t effLoopStart = (v.loopStart >= v.startAddr && v.loopStart < effEnd)
             ? v.loopStart : v.startAddr;
 
-        const double safePos = std::clamp(v.pos, static_cast<double>(v.startAddr),
-                                          static_cast<double>(effEnd > 0u ? effEnd - 1u : 0u));
-        const uint32_t idx0 = static_cast<uint32_t>(std::floor(safePos));
         const uint32_t lastIdx = effEnd > 0u ? effEnd - 1u : 0u;
+        const double safePos = std::clamp(v.pos, static_cast<double>(v.startAddr),
+                                          static_cast<double>(lastIdx));
+        const uint32_t idx0 = static_cast<uint32_t>(safePos);
         const uint32_t idxM1 = (!v.isOneShot && v.hasLooped && idx0 == effLoopStart)
             ? lastIdx
             : ((idx0 > v.startAddr) ? (idx0 - 1u) : v.startAddr);
@@ -272,7 +273,6 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         const float raw = ((c3 * frac + c2) * frac + c1) * frac + c0;
 
         // Advance 2.14 fixed-point phase accumulator
-        const double invUnity = (pitchUnity > 0.0) ? (1.0 / pitchUnity) : (1.0 / 16384.0);
         const double step = static_cast<double>(v.phaseInc) * invUnity;
         v.pos += step;
         if (v.pos >= static_cast<double>(effEnd)) {
@@ -282,20 +282,23 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
                 v.ampTarget = 0;
             } else {
                 const double loopSpan = static_cast<double>(std::max<uint32_t>(1u, effEnd - effLoopStart));
-                v.pos = static_cast<double>(effLoopStart) + std::fmod(v.pos - static_cast<double>(effLoopStart), loopSpan);
+                const double wrapped = v.pos - loopSpan;
+                v.pos = (wrapped < static_cast<double>(effEnd))
+                    ? wrapped
+                    : (static_cast<double>(effLoopStart) + std::fmod(v.pos - static_cast<double>(effLoopStart), loopSpan));
                 v.hasLooped = true;
             }
         }
 
         // Keith Barr 1-pole non-resonant digital lowpass filter:
         //   filterCur in 0..65535 -> pole a = filterCur / 65536 (0xFFFE = dark, 0x10D2 = wide open)
-        const float a = std::clamp(v.filterCur / 65536.0f, 0.0f, 0.9995f);
+        const float a = std::clamp(v.filterCur * (1.0f / 65536.0f), 0.0f, 0.9995f);
         float y1 = (1.0f - a) * raw + a * v.filterZ1;
         if (y1 > -1e-20f && y1 < 1e-20f) y1 = 0.0f;
         v.filterZ1 = y1;
 
         // Clean linear gain scaled for studio-present 64-voice headroom
-        const float amp = (v.ampCur / 65535.0f) * 0.38f;
+        const float amp = v.ampCur * (0.38f / 65535.0f);
         const float sig = y1 * amp;
         v.lastSample = sig;
 

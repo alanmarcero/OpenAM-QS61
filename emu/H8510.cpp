@@ -43,7 +43,7 @@ CpuSnapshot H8510Cpu::snapshot() const {
 }
 
 uint8_t H8510Cpu::fetch8() {
-    const uint8_t v = bus_.read8((static_cast<uint32_t>(cp) << 16) | pc);
+    const uint8_t v = read8Fast((static_cast<uint32_t>(cp) << 16) | pc);
     pc = static_cast<uint16_t>(pc + 1);
     return v;
 }
@@ -57,12 +57,12 @@ uint16_t H8510Cpu::fetch16() {
 void H8510Cpu::push16(uint16_t val) {
     const uint16_t sp = static_cast<uint16_t>(r[7] - 2);
     r[7] = sp;
-    bus_.write16((static_cast<uint32_t>(tp) << 16) | sp, val);
+    write16Fast((static_cast<uint32_t>(tp) << 16) | sp, val);
 }
 
 uint16_t H8510Cpu::pop16() {
     const uint16_t sp = r[7];
-    const uint16_t val = bus_.read16((static_cast<uint32_t>(tp) << 16) | sp);
+    const uint16_t val = read16Fast((static_cast<uint32_t>(tp) << 16) | sp);
     r[7] = static_cast<uint16_t>(sp + 2);
     return val;
 }
@@ -259,7 +259,7 @@ uint8_t H8510Cpu::readEa8() {
         eaByte_ = ea;
         return static_cast<uint8_t>(v & 0xFF);
     }
-    const uint8_t v = bus_.read8(resolveEaAddr());
+    const uint8_t v = read8Fast(resolveEaAddr());
     commitEa();
     return v;
 }
@@ -274,7 +274,7 @@ void H8510Cpu::writeEa8(uint8_t val) {
         eaByte_ = ea;
         return;
     }
-    bus_.write8(resolveEaAddr(), val);
+    write8Fast(resolveEaAddr(), val);
     commitEa();
 }
 
@@ -282,7 +282,7 @@ uint16_t H8510Cpu::readEa16() {
     const uint8_t ea = eaByte_;
     if (ea == 0x0C) return eaDisp_;
     if ((ea & 0xF8) == 0xA8) return r16r(ea & 7);
-    const uint16_t v = bus_.read16(resolveEaAddr());
+    const uint16_t v = read16Fast(resolveEaAddr());
     commitEa();
     return v;
 }
@@ -290,7 +290,7 @@ uint16_t H8510Cpu::readEa16() {
 void H8510Cpu::writeEa16(uint16_t val) {
     const uint8_t ea = eaByte_;
     if ((ea & 0xF8) == 0xA8) { r16w(ea & 7, val); return; }
-    bus_.write16(resolveEaAddr(), val);
+    write16Fast(resolveEaAddr(), val);
     commitEa();
 }
 
@@ -382,11 +382,11 @@ int H8510Cpu::execOpcode(uint8_t op) {
             : ((static_cast<uint32_t>(br) << 8) | d);
 
         if (isStore) {
-            if (w) { const uint16_t v = r16r(reg); bus_.write16(addr, v); setNzv16(v); }
-            else { const uint8_t v = r8r(reg); bus_.write8(addr, v); setNzv8(v); }
+            if (w) { const uint16_t v = r16r(reg); write16Fast(addr, v); setNzv16(v); }
+            else { const uint8_t v = r8r(reg); write8Fast(addr, v); setNzv8(v); }
         } else {
-            if (w) { const uint16_t v = bus_.read16(addr); r16w(reg, v); setNzv16(v); }
-            else { const uint8_t v = bus_.read8(addr); r8w(reg, v); setNzv8(v); }
+            if (w) { const uint16_t v = read16Fast(addr); r16w(reg, v); setNzv16(v); }
+            else { const uint8_t v = read8Fast(addr); r8w(reg, v); setNzv8(v); }
         }
         return 5;
     }

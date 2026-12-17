@@ -27,6 +27,14 @@ public:
     H8500Frt(H8510Intc& intc, int irqBase);
     void reset();
     void step(int cycles);
+    inline void stepFast(int cycles) {
+        const uint8_t c = tcr & 3u;
+        if (c == 3u) return;
+        static constexpr uint8_t kShift[3] = { 2, 3, 5 };
+        subCycles_ += cycles;
+        if (subCycles_ < (1 << kShift[c])) return;
+        step(0);
+    }
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
 
@@ -51,6 +59,14 @@ public:
     explicit H8500Timer8(H8510Intc& intc);
     void reset();
     void step(int cycles);
+    inline void stepFast(int cycles) {
+        const uint8_t c = tcr & 7u;
+        if (c == 0u || c > 3u) return;
+        static constexpr uint8_t kShift[3] = { 3, 6, 10 };
+        subCycles_ += cycles;
+        if (subCycles_ < (1 << kShift[c - 1u])) return;
+        step(0);
+    }
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
 
@@ -80,6 +96,7 @@ public:
     void receiveByte(uint8_t byte);
     void receiveBytes(const uint8_t* data, size_t len);
     void step(int cycles);
+    bool hasPendingWork() const noexcept { return txPending_ || (rxCount_ > 0 && (scr & 0x10) != 0); }
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
 
@@ -109,6 +126,7 @@ public:
     H8500Adc(H8510Intc& intc, std::function<int(int)> readChannel);
     void reset();
     void step(int cycles);
+    bool hasPendingWork() const noexcept { return (adcsr & 0x20) != 0; }
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
 
@@ -144,6 +162,14 @@ public:
     explicit H8510Peripherals(PortCallbacks cb);
     void reset();
     void step(int cycles);
+    inline void stepFast(int cycles) {
+        frt1.stepFast(cycles);
+        frt2.stepFast(cycles);
+        tmr.stepFast(cycles);
+        if (sci0.hasPendingWork()) sci0.step(cycles);
+        if (sci1.hasPendingWork()) sci1.step(cycles);
+        if (adc.hasPendingWork()) adc.step(cycles);
+    }
     uint8_t read8(uint32_t addr);
     void write8(uint32_t addr, uint8_t val);
 

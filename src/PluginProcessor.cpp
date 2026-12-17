@@ -477,6 +477,8 @@ void AlesisQs61Processor::reset() {
     histL_.fill(0.0f);
     histR_.fill(0.0f);
     resampPhase_ = 0.0;
+    board_.fxAsic.clearAudioState();
+    safetyLimiter_.reset();
     if (board_.romLoaded) {
         const uint8_t panicBytes[9] = { 0xB0, 64, 0, 0xB0, 120, 0, 0xB0, 123, 0 };
         board_.sendMidi(panicBytes, 9);
