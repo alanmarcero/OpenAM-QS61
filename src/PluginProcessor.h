@@ -53,6 +53,8 @@ public:
         std::string statusText;
         std::string romFileName;
         std::string sromFileName;
+        bool hasSoundFont = false;
+        std::string soundFontFileName;
     };
 
     // Band-limited polyphase Kaiser-windowed sinc FIR resampler (pure, zero RT allocs after construction).
@@ -129,10 +131,13 @@ public:
     void uiReset(bool coldReset = false);
     void allNotesOff();
 
-    // ROM, Sample ROM & Virtual QCard file management (supports .bin, .rom, .img, .zip)
+    // ROM, Sample ROM, SoundFont & Virtual QCard file management (supports .bin, .rom, .img, .srom, .sf2, .zip)
     bool loadFirmwareFile(const juce::File& file, bool preserveSram = false);
     bool loadSampleRomFile(const juce::File& file);
     bool loadQCardFile(const juce::File& file);
+    bool loadSoundFontFile(const juce::File& file);
+    void unloadSoundFont();
+    std::string soundFontFileName() const;
     static bool isSampleRomArchive(const juce::File& file);
     void autoDiscoverRoms();
 
@@ -251,6 +256,8 @@ private:
         char statusText[128]{};
         char romFileName[128]{};
         char sromFileName[128]{};
+        bool hasSoundFont = false;
+        char soundFontFileName[128]{};
     };
 
     struct TimedButton { qs61::ButtonId id = qs61::ButtonId::NUM_0; int remaining48k = 0; bool active = false; };
@@ -285,9 +292,13 @@ private:
     void sendAllChannelsPanicLocked();
     void sendMidiIfLoadedLocked(const uint8_t* bytes, size_t len);
     void resetBoardRuntimeStateLocked(bool resetProgram) noexcept;
+    void warmRebootRomLocked(bool prewarmPiano);
+    void updateRomStatusTextLocked();
+    bool unloadSoundFontLocked();
     void installExternalSampleRomLocked(std::shared_ptr<const std::vector<uint8_t>> sharedBytes);
     size_t pickVoiceStealVictimLocked(uint8_t ch0, suite::VoiceStealPriority mode) const noexcept;
-    void drainUiCommandsLocked();
+    void handleUiKeyStateLocked(int rawNote, int velocityOrNeg, const suite::RtSettings& rt);
+    void drainUiCommandsLocked(const suite::RtSettings& rt);
     void queuePendingMidi(const juce::MidiBuffer& midiMessages) noexcept;
     void drainPendingMidiLocked(const suite::RtSettings& rt);
     void pumpScheduledEventsLocked(int numNativeFrames);
@@ -324,8 +335,8 @@ private:
     void updateLatencyOnMessageThread();
     static bool extractRomBytes(const juce::File& file, std::vector<uint8_t>& out, size_t minSize,
                                 juce::String& outName, size_t maxSize = std::numeric_limits<size_t>::max());
-    void saveRememberedPaths();
-    void loadRememberedPaths(juce::File& outFw, juce::File& outSrom, juce::File& outQcard) const;
+    void saveRememberedPaths(bool clearSf2 = false);
+    void loadRememberedPaths(juce::File& outFw, juce::File& outSrom, juce::File& outQcard, juce::File& outSf2) const;
 
     mutable std::mutex boardMutex_;
     qs61::Qs61Board board_;
@@ -337,6 +348,8 @@ private:
     std::string sromFileName_;
     std::string qcardFilePath_;
     std::string qcardFileName_;
+    std::string sf2FilePath_;
+    std::string sf2FileName_;
     std::string romSha256_;
     std::string romCrc32_;
     std::shared_ptr<const std::vector<uint8_t>> cachedSromBytes_;
@@ -367,6 +380,8 @@ private:
     size_t activeNoteCount_ = 0;
     uint64_t noteSeq_ = 0;
     std::array<std::array<int8_t, 128>, 16> heldMappedNote_{};
+    std::array<int8_t, 128> uiHeldMappedNote_{};
+    std::array<int8_t, 128> uiHeldChannel_{};
     std::array<uint16_t, 61> midiKeyChanMask_{};
 
     // Lock-free FIFOs & TripleBuffer (large rings heap-allocated to avoid stack overflow on MSVC)

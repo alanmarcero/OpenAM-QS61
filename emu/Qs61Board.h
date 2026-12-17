@@ -80,6 +80,14 @@ public:
     RomLoadInfo loadRom(const uint8_t* rawBytes, size_t len, bool preserveSram = false);
     void loadSampleRom(const uint8_t* bytes, size_t len, bool littleEndian = false);
     void unloadSampleRom();
+    bool loadQCard(int slot, const uint8_t* bytes, size_t len, bool littleEndian = false);
+    void unloadQCard(int slot);
+    bool hasQCard(int slot) const noexcept;
+    bool loadSoundFontFile(const std::string& path);
+    bool loadSoundFontMemory(const uint8_t* data, size_t len);
+    void unloadSoundFont();
+    bool hasSoundFont() const noexcept;
+    const std::string& soundFontName() const noexcept;
     void reset(bool preserveSram = false);
     void resetForBoot(bool preserveSram, double bootMs);
     void runBootWithNeutralPanel(double ms);
