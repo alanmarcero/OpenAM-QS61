@@ -428,30 +428,32 @@ void AlesisQs61Processor::autoDiscoverRoms() {
 }
 
 void AlesisQs61Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    hostSampleRate_ = (sampleRate > 8000.0) ? sampleRate : 48000.0;
-    resampPhase_ = 0.0;
-    histL_.fill(0.0f);
-    histR_.fill(0.0f);
-    dryHistL_.fill(0.0f);
-    dryHistR_.fill(0.0f);
-    wetHistL_.fill(0.0f);
-    wetHistR_.fill(0.0f);
-    const size_t max48k = static_cast<size_t>(std::ceil(static_cast<double>(std::max(samplesPerBlock, 1024)) * (48000.0 / hostSampleRate_))) + 128;
-    buf48L_.assign(max48k, 0.0f);
-    buf48R_.assign(max48k, 0.0f);
-    dry48L_.assign(max48k, 0.0f);
-    dry48R_.assign(max48k, 0.0f);
-    wet48L_.assign(max48k, 0.0f);
-    wet48R_.assign(max48k, 0.0f);
-    monoScratchR_.assign(static_cast<size_t>(std::max(samplesPerBlock, 4096)), 0.0f);
-    midiOutFramer_.reset();
-    safetyLimiter_.prepare(hostSampleRate_);
-    const auto limMode = extSettings_.rt.zeroLatencyMode && extSettings_.rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)
-                       ? suite::SafetyLimiter::Mode::Brickwall
-                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(extSettings_.rt.limiterMode, 0, 3));
-    safetyLimiter_.setMode(limMode);
-    setLatencySamples(safetyLimiter_.latencySamples());
+    int latency = 0;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        hostSampleRate_ = (sampleRate > 8000.0) ? sampleRate : 48000.0;
+        resampPhase_ = 0.0;
+        histL_.fill(0.0f);
+        histR_.fill(0.0f);
+        dryHistL_.fill(0.0f);
+        dryHistR_.fill(0.0f);
+        wetHistL_.fill(0.0f);
+        wetHistR_.fill(0.0f);
+        const size_t max48k = static_cast<size_t>(std::ceil(static_cast<double>(std::max(samplesPerBlock, 1024)) * (48000.0 / hostSampleRate_))) + 128;
+        buf48L_.assign(max48k, 0.0f);
+        buf48R_.assign(max48k, 0.0f);
+        dry48L_.assign(max48k, 0.0f);
+        dry48R_.assign(max48k, 0.0f);
+        wet48L_.assign(max48k, 0.0f);
+        wet48R_.assign(max48k, 0.0f);
+        monoScratchR_.assign(static_cast<size_t>(std::max(samplesPerBlock, 4096)), 0.0f);
+        midiOutFramer_.reset();
+        safetyLimiter_.prepare(hostSampleRate_);
+        const auto limMode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
+        safetyLimiter_.setMode(limMode);
+        latency = suite::SafetyLimiter::latencyForMode(limMode);
+    }
+    setLatencySamples(latency);
 }
 
 void AlesisQs61Processor::updateLatencyOnMessageThread() {
