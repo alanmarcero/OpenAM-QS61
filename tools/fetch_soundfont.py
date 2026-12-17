@@ -20,18 +20,20 @@ import os
 import struct
 import sys
 import tarfile
+import tempfile
 import urllib.error
 import urllib.request
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Optional, Sequence, Tuple
+from typing import BinaryIO, List, Optional, Sequence, Tuple
 
 SF2_FILENAME = "FluidR3_GM.sf2"
 LICENSE_FILENAME = "FluidR3_GM_LICENSE.txt"
 
 MIN_SF2_BYTES = 50 * 1024 * 1024
 EXPECTED_SF2_BYTES = 148_398_306
+MAX_TAR_BYTES = 256 * 1024 * 1024
 EXPECTED_SF2_SHA256 = "74594e8f4250680adf590507a306655a299935343583256f3b722c48a1bc1cb0"
 
 RIFF_HEADER_BYTES = 12
@@ -227,8 +229,12 @@ def stream_from_response(
     if source.tar_member is None:
         return copy_and_hash(response, dst, EXPECTED_SF2_BYTES, True)
 
+    total_seen = 0
     with tarfile.open(fileobj=response, mode="r|gz") as archive:
         for member in archive:
+            if member.size < 0 or total_seen + member.size > MAX_TAR_BYTES:
+                raise ValueError("archive exceeded maximum allowed uncompressed size")
+            total_seen += member.size
             if not member.isfile() or member.name != source.tar_member:
                 continue
             extracted = archive.extractfile(member)
@@ -241,32 +247,52 @@ def stream_from_response(
 def download_from_source(source: SoundFontSource, dest_path: Path) -> Tuple[int, str]:
     """Download, verify, and atomically place FluidR3_GM.sf2 from one source."""
     request = urllib.request.Request(source.url, headers={"User-Agent": USER_AGENT})
-    tmp_path = dest_path.with_name(f"{dest_path.name}.part")
+    tmp_path: Optional[Path] = None
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            with tmp_path.open("wb") as out_file:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=dest_path.parent,
+                prefix=f".{dest_path.name}.",
+                suffix=".part",
+                delete=False,
+            ) as out_file:
+                tmp_path = Path(out_file.name)
                 header, size, sha256_hex = stream_from_response(
                     response, source, out_file
                 )
         error = validate_sf2_metadata(header, size, sha256_hex)
         if error is not None:
             raise ValueError(error)
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, dest_path)
         return size, sha256_hex
     finally:
-        if tmp_path.exists():
+        if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink()
 
 
 def write_license_file(license_path: Path) -> None:
     """Write FluidR3_GM_LICENSE.txt atomically with UTF-8 LF line endings."""
-    tmp_path = license_path.with_name(f"{license_path.name}.part")
+    tmp_path: Optional[Path] = None
     try:
-        with tmp_path.open("w", encoding="utf-8", newline="\n") as out_file:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=license_path.parent,
+            prefix=f".{license_path.name}.",
+            suffix=".part",
+            delete=False,
+        ) as out_file:
+            tmp_path = Path(out_file.name)
             out_file.write(LICENSE_TEXT)
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, license_path)
     finally:
-        if tmp_path.exists():
+        if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink()
 
 
@@ -302,27 +328,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if sf2_path.is_dir():
         print(f"Destination path is a directory: {sf2_path}", file=sys.stderr)
         return 1
+    if license_path.is_dir():
+        print(f"License path is a directory: {license_path}", file=sys.stderr)
+        return 1
 
-    if sf2_path.exists() and not args.force:
-        size, error = inspect_existing_sf2(sf2_path)
-        if error is not None:
+    try:
+        if sf2_path.exists() and not args.force:
+            size, error = inspect_existing_sf2(sf2_path)
+            if error is not None:
+                print(
+                    f"Existing file is invalid ({error}): {sf2_path}\n"
+                    "Re-run with --force to replace it.",
+                    file=sys.stderr,
+                )
+                return 1
+            if not license_path.exists():
+                write_license_file(license_path)
             print(
-                f"Existing file is invalid ({error}): {sf2_path}\n"
-                "Re-run with --force to replace it.",
-                file=sys.stderr,
+                f"Already present and verified: {sf2_path} "
+                f"({size} bytes, {format_mib(size)})"
             )
-            return 1
-        if not license_path.exists():
-            write_license_file(license_path)
-        print(
-            f"Already present and verified: {sf2_path} "
-            f"({size} bytes, {format_mib(size)})"
-        )
-        print(f"License file: {license_path}")
-        return 0
+            print(f"License file: {license_path}")
+            return 0
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    failures: list[str] = []
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        print(f"Filesystem error: {exc}", file=sys.stderr)
+        return 1
+
+    failures: List[str] = []
 
     for source in SOURCES:
         print(f"Fetching from {source.label}...")
@@ -333,7 +367,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             urllib.error.URLError,
             http.client.HTTPException,
             OSError,
-            TimeoutError,
             EOFError,
             zlib.error,
             tarfile.TarError,
@@ -344,7 +377,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"  Failed: {exc}", file=sys.stderr)
             continue
 
-        write_license_file(license_path)
+        try:
+            write_license_file(license_path)
+        except OSError as exc:
+            print(f"Failed to write license file: {exc}", file=sys.stderr)
+            return 1
         print()
         print(f"Saved:   {sf2_path} ({size} bytes, {format_mib(size)})")
         print(f"SHA-256: {sha256_hex}")

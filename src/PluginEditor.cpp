@@ -47,10 +47,12 @@ AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
 
     suite::SuiteToolbar::Callbacks cb;
     cb.onPrevPatch = [this] {
+        ++auditionSeq_;
         const int cur = processor_.getCurrentProgram();
         processor_.setCurrentProgram((cur + 127) % 128);
     };
     cb.onNextPatch = [this] {
+        ++auditionSeq_;
         const int cur = processor_.getCurrentProgram();
         processor_.setCurrentProgram((cur + 1) % 128);
     };
@@ -181,7 +183,7 @@ void AlesisQs61Editor::setKeyboardVisible(bool visible) {
 
 void AlesisQs61Editor::setBrowserOverlayVisible(bool show) {
     if (show && !patchBrowser_) { togglePatchBrowserOverlay(); return; }
-    if (!show && patchBrowser_) { patchBrowser_.reset(); repaint(); }
+    if (!show && patchBrowser_) { ++auditionSeq_; patchBrowser_.reset(); repaint(); }
 }
 
 void AlesisQs61Editor::setSettingsOverlayVisible(bool show) {
@@ -190,7 +192,7 @@ void AlesisQs61Editor::setSettingsOverlayVisible(bool show) {
 }
 
 void AlesisQs61Editor::togglePatchBrowserOverlay() {
-    if (patchBrowser_) { patchBrowser_.reset(); repaint(); return; }
+    if (patchBrowser_) { ++auditionSeq_; patchBrowser_.reset(); repaint(); return; }
     settingsDialog_.reset();
     processor_.rebuildPatchManagerBanks();
 
@@ -211,14 +213,19 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); };
     cb.onImportFiles = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Import Alesis QS6.1 Patches / SysEx / QCard / ROM / SoundFont",
+            "Import Alesis QS6.1 Patches / SysEx / ROM / SoundFont",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
             "*.syx;*.qs61patch;*.bin;*.rom;*.img;*.srom;*.sf2;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems,
-                                  [this](const juce::FileChooser& fc) {
-                                      for (const auto& f : fc.getResults()) importOrLoadFile(f);
-                                      processor_.rebuildPatchManagerBanks();
-                                      if (patchBrowser_) patchBrowser_->reload();
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
+                                      const auto results = fc.getResults();
+                                      if (safe == nullptr) return;
+                                      safe->fileChooser_.reset();
+                                      for (const auto& f : results) safe->importOrLoadFile(f);
+                                      safe->panel_.refreshSnapshot();
+                                      safe->panel_.repaint();
+                                      safe->processor_.rebuildPatchManagerBanks();
+                                      if (safe->patchBrowser_) safe->patchBrowser_->reload();
                                   });
     };
     cb.onExportSyx = [this] {
@@ -227,9 +234,11 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("qs61_program.syx"),
             "*.syx");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
-                                      if (f != juce::File()) processor_.exportProgramSysex(f);
+                                      if (safe == nullptr) return;
+                                      safe->fileChooser_.reset();
+                                      if (f != juce::File()) safe->processor_.exportProgramSysex(f);
                                   });
     };
     cb.onExportZip = [this] {
@@ -238,9 +247,11 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-QS61-Pack.zip"),
             "*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
-                                      if (f != juce::File()) processor_.exportPatchPackZip(f);
+                                      if (safe == nullptr) return;
+                                      safe->fileChooser_.reset();
+                                      if (f != juce::File()) safe->processor_.exportPatchPackZip(f);
                                   });
     };
     cb.onCreateUserBank = [this](const juce::String& n) { processor_.createUserPatchBank(n); if (patchBrowser_) patchBrowser_->reload(); };
@@ -253,16 +264,16 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
             "*.bin;*.rom;*.img;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
-                                      if (f.existsAsFile()) {
-                                          processor_.loadQCardFile(f);
-                                          processor_.rebuildPatchManagerBanks();
-                                          if (patchBrowser_) patchBrowser_->reload();
-                                      }
+                                      if (safe == nullptr) return;
+                                      safe->fileChooser_.reset();
+                                      if (!f.existsAsFile()) return;
+                                      safe->processor_.loadQCardFile(f);
+                                      if (safe->patchBrowser_) safe->patchBrowser_->reload();
                                   });
     };
-    cb.onClose = [this] { patchBrowser_.reset(); repaint(); };
+    cb.onClose = [this] { ++auditionSeq_; patchBrowser_.reset(); repaint(); };
 
     patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
     patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF9BE665)));
@@ -272,6 +283,7 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
 
 void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
     if (settingsDialog_) { settingsDialog_.reset(); repaint(); return; }
+    ++auditionSeq_;
     patchBrowser_.reset();
 
     suite::ExtendedSettingsDialog::Callbacks cb;
@@ -289,12 +301,17 @@ void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
     auto romInfo = processor_.buildHardwareRomInfo();
     romInfo.onBrowseRom = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Select Alesis QS6.1 Firmware EPROM / 16 MB Sound ROM / SoundFont / QCard (.bin / .rom / .img / .srom / .sf2 / .zip)",
+            "Select Alesis QS6.1 Firmware EPROM / 16 MB Sound ROM / SoundFont (.bin / .rom / .img / .srom / .sf2 / .zip)",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.bin;*.rom;*.img;*.srom;*.sf2;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
-                                      if (f.existsAsFile()) importOrLoadFile(f);
+                                      if (safe == nullptr) return;
+                                      safe->fileChooser_.reset();
+                                      if (!f.existsAsFile()) return;
+                                      safe->importOrLoadFile(f);
+                                      safe->panel_.refreshSnapshot();
+                                      safe->panel_.repaint();
                                   });
     };
     romInfo.onBackupNvram = [this] {
@@ -302,9 +319,11 @@ void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
             "Save QS6.1 128 KB SRAM Backup",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("qs61_sram.bin"), "*.bin");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
-                                      if (f != juce::File()) processor_.exportNvramBackup(f);
+                                      if (safe == nullptr) return;
+                                      safe->fileChooser_.reset();
+                                      if (f != juce::File()) safe->processor_.exportNvramBackup(f);
                                   });
     };
     romInfo.onRestoreNvram = [this] {
@@ -312,9 +331,11 @@ void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
             "Restore QS6.1 128 KB SRAM Backup",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.bin");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
-                                      if (f.existsAsFile()) processor_.importNvramBackup(f);
+                                      if (safe == nullptr) return;
+                                      safe->fileChooser_.reset();
+                                      if (f.existsAsFile()) safe->processor_.importNvramBackup(f);
                                   });
     };
 
@@ -357,7 +378,7 @@ void AlesisQs61Editor::paintOverChildren(juce::Graphics& g) {
     g.drawRoundedRectangle(b, 10.0f, 2.5f);
     g.setFont(juce::Font(juce::FontOptions(22.0f).withStyle("Bold")));
     g.setColour(juce::Colours::white);
-    g.drawText("DROP ALESIS QS6.1 ROM / SROM / SF2 / QCARD (.BIN / .SF2 / .ZIP) OR SYSEX (.SYX)",
+    g.drawText("DROP ALESIS QS6.1 ROM / SROM / SF2 (.BIN / .SF2 / .ZIP) OR SYSEX (.SYX)",
                b.toNearestInt(), juce::Justification::centred);
 }
 
@@ -378,11 +399,6 @@ void AlesisQs61Editor::resized() {
 
 void AlesisQs61Editor::importOrLoadFile(const juce::File& file) {
     if (!file.existsAsFile()) return;
-    const auto ext = file.getFileExtension().toLowerCase();
-    if (qs61ui::hasRomImageExtension(ext) || ext == ".zip" || ext == ".sf2") {
-        panel_.loadDroppedFile(file);
-        return;
-    }
     processor_.importPatchFile(file);
 }
 
@@ -438,12 +454,12 @@ bool AlesisQs61Editor::keyPressed(const juce::KeyPress& key) {
         return true;
     }
     if (!qwertyEnabled_) return false;
+    if (hasKeyboardFocus(true) && !hasKeyboardFocus(false)) return false;
     return qs61ui::pressQwertyKey(key, qwertyDown_, processor_);
 }
 
-bool AlesisQs61Editor::keyStateChanged(bool /*isKeyDown*/) {
+bool AlesisQs61Editor::keyStateChanged(bool isKeyDown) {
     if (!qwertyEnabled_) return false;
-    const bool childHasFocus = hasKeyboardFocus(true) && !hasKeyboardFocus(false);
-    if (childHasFocus) return false;
-    return qs61ui::syncQwertyNotes(qwertyDown_, processor_);
+    if (hasKeyboardFocus(true) && !hasKeyboardFocus(false)) return false;
+    return qs61ui::syncQwertyNotes(qwertyDown_, processor_, isKeyDown);
 }

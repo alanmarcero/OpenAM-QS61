@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstring>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include <fstream>
 #include <ios>
 #include <limits>
@@ -31,6 +34,8 @@ constexpr size_t kInstBagNdxOffset = 20u;
 constexpr size_t kBagGenNdxOffset = 0u;
 
 constexpr size_t kMaxTotalZones = 1048576u; // guards against multiplicative preset*inst zone bombs
+constexpr size_t kMaxVisitedInstBags = 4194304u; // guards against rejected preset*inst bag bombs
+constexpr size_t kMaxVisitedInstGens = 16777216u; // guards against preset*inst generator bombs
 constexpr size_t kMaxPresetReserve = 2048u;
 
 constexpr uint16_t kGenStartAddrsOffset = 0u;
@@ -673,7 +678,7 @@ bool buildZone(const PresetGenState& preset,
         static_cast<int32_t>(preset.common.fineTune)
             + static_cast<int32_t>(inst.common.fineTune)
             + static_cast<int32_t>(sample.pitchCorrection),
-        -32768, 32767);
+        -1200, 1200);
     out.sampleRate = (sample.sampleRate == 0u) ? kDefaultSampleRate : sample.sampleRate;
     out.start = static_cast<uint32_t>(start);
     out.end = static_cast<uint32_t>(end);
@@ -697,6 +702,8 @@ bool appendInstrumentZones(const PdtaBuffers& pdta,
                            const PresetGenState& preset,
                            uint32_t sampleCount,
                            size_t& totalZones,
+                           size_t& visitedBags,
+                           size_t& visitedGens,
                            std::vector<Sf2Zone>& outZones) {
     const size_t usableInsts = (pdta.inst.size() / kInstSize) - 1u; // exclude EOI sentinel
     const size_t instIdx = static_cast<size_t>(preset.instrument);
@@ -710,7 +717,16 @@ bool appendInstrumentZones(const PdtaBuffers& pdta,
 
     InstGenState global = defaultInstGenState();
     for (size_t b = bags.begin; b < bags.end; ++b) {
+        if (visitedBags >= kMaxVisitedInstBags) {
+            return false;
+        }
+        ++visitedBags;
         const IndexRange gens = readClampedRange(pdta.ibag, b, kBagSize, kBagGenNdxOffset, igenCount);
+        const size_t genSpan = gens.end - gens.begin;
+        if (genSpan > kMaxVisitedInstGens - visitedGens) {
+            return false;
+        }
+        visitedGens += genSpan;
         const InstGenState inst = readInstZone(pdta.igen, gens, global);
         if (!inst.hasSample) {
             if (b == bags.begin) {
@@ -743,6 +759,8 @@ bool resolvePresets(const PdtaBuffers& pdta, uint32_t sampleCount, PresetMap& ou
     outPresets.reserve((std::min)(usablePresets, kMaxPresetReserve));
 
     size_t totalZones = 0u;
+    size_t visitedBags = 0u;
+    size_t visitedGens = 0u;
     for (size_t p = 0u; p < usablePresets; ++p) {
         const uint8_t* rec = pdta.phdr.data() + p * kPhdrSize;
         const uint16_t program = readU16Le(rec + kPhdrPresetOffset);
@@ -764,7 +782,7 @@ bool resolvePresets(const PdtaBuffers& pdta, uint32_t sampleCount, PresetMap& ou
                 }
                 continue;
             }
-            if (!appendInstrumentZones(pdta, preset, sampleCount, totalZones, zones)) {
+            if (!appendInstrumentZones(pdta, preset, sampleCount, totalZones, visitedBags, visitedGens, zones)) {
                 return false;
             }
         }
@@ -822,12 +840,9 @@ bool loadBankFromSource(ByteSource& source,
     if (!readBankName(source, dir.inam, outName)) {
         return false;
     }
-    const uint64_t sampleCount64 = dir.smpl.size / 2u;
-    if (sampleCount64 > static_cast<uint64_t>((std::numeric_limits<uint32_t>::max)())) {
-        return false;
-    }
+    const uint32_t sampleCount = static_cast<uint32_t>(dir.smpl.size / 2u);
     // Resolve and discard raw pdta buffers before allocating the (potentially large) smpl array.
-    if (!readAndResolvePdta(source, dir.pdta, static_cast<uint32_t>(sampleCount64), outPresets)) {
+    if (!readAndResolvePdta(source, dir.pdta, sampleCount, outPresets)) {
         return false;
     }
     return loadSmpl(source, dir.smpl, outSamples);
@@ -857,7 +872,11 @@ bool SoundFontBank::loadFromMemory(const uint8_t* data, size_t len) {
 bool SoundFontBank::loadFromFile(const std::string& path) {
     unload();
     try {
+#ifdef _WIN32
+        std::ifstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+#else
         std::ifstream file(path, std::ios::binary | std::ios::ate);
+#endif
         if (!file.is_open()) {
             return false;
         }

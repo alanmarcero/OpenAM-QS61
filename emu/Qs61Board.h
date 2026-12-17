@@ -12,9 +12,11 @@
 #include "SgAsic.h"
 #include "VirtualSoundRom.h"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace qs61 {
@@ -77,6 +79,9 @@ public:
 
     Qs61Board();
 
+    // Callers must externally serialize ROM/QCard/SoundFont mutations against audio rendering and CPU stepping.
+    // Sample ROM / QCard / SoundFont loaders invalidate SG voice caches only; call resetForBoot(true, ...) when
+    // romLoaded is true so firmware reloads cached wave descriptors and key-split tables.
     RomLoadInfo loadRom(const uint8_t* rawBytes, size_t len, bool preserveSram = false);
     void loadSampleRom(const uint8_t* bytes, size_t len, bool littleEndian = false);
     void unloadSampleRom();
@@ -85,6 +90,7 @@ public:
     bool hasQCard(int slot) const noexcept;
     bool loadSoundFontFile(const std::string& path);
     bool loadSoundFontMemory(const uint8_t* data, size_t len);
+    void swapSoundFont(SoundFontBank& bank);
     void unloadSoundFont();
     bool hasSoundFont() const noexcept;
     const std::string& soundFontName() const noexcept;
@@ -108,7 +114,13 @@ public:
     void renderAudioInterleaved48k(float* outStereo, int numFrames);
 
     void setTurboMidi(bool enabled) noexcept { periph.sci0.turboMidi = enabled; }
-    void setClockScale(double pct) noexcept { clockScale_ = (pct < 25.0) ? 0.25 : ((pct > 200.0) ? 2.0 : pct * 0.01); }
+    void setClockScale(double pct) noexcept {
+        if (!(pct >= 25.0)) {
+            clockScale_ = (pct < 25.0) ? 0.25 : 1.0; // Reject NaN back to nominal 1.0x
+            return;
+        }
+        clockScale_ = (pct > 200.0) ? 2.0 : pct * 0.01;
+    }
     double nativeSampleRateHz() const;
 
     // Live edit-buffer state snapshot (SRAM + panel + LCD) for crash-safe DAW project recall

@@ -9,13 +9,8 @@ constexpr double kSampleRate = 48000.0;
 constexpr double kTwoPi = 6.28318530717958647692;
 constexpr int kDelayBufSize = 48000;
 constexpr float kInv255 = 1.0f / 255.0f;
-constexpr float kDenormThresh = 1e-20f;
 constexpr float kPeakDecay = 0.9992f;
 constexpr uint32_t kOpAddrMask = 0xFF00FFFFu;
-
-inline float flushDenormal(float x) noexcept {
-    return (x > -kDenormThresh && x < kDenormThresh) ? 0.0f : x;
-}
 
 inline uint8_t mcCoeff(uint32_t word) noexcept {
     return static_cast<uint8_t>((word >> 16) & 0xFFu);
@@ -30,9 +25,14 @@ inline float mcCoeffPairNorm(uint32_t a, uint32_t b) noexcept {
 }
 
 inline uint8_t quantizePeak(float peak) noexcept {
-    const float clamped = std::clamp(peak, 0.0f, 1.0f);
+    if (!std::isfinite(peak) || peak <= 0.0f) return 0u;
+    if (peak >= 1.0f) return 255u;
     // Truncate so 0xFF is reported only at or above 1.0 full scale (firmware 0x007E7F clip check).
-    return static_cast<uint8_t>(static_cast<int>(clamped * 255.0f));
+    return static_cast<uint8_t>(static_cast<int>(peak * 255.0f));
+}
+
+inline float sanitizeSample(float x) noexcept {
+    return std::isfinite(x) ? x : 0.0f;
 }
 
 inline float fastTanh(float x) noexcept {
@@ -93,10 +93,6 @@ int detectConfigMode(const std::array<uint32_t, 128>& mc) noexcept {
     if ((mc[0x7A] & kOpAddrMask) == 0x10000100u) return ((mc[0x00] & kOpAddrMask) == 0x80000400u) ? 2 : 0;
     if ((mc[0x00] & kOpAddrMask) == 0xD0000400u && (mc[0x01] & kOpAddrMask) == 0x10000005u) return 1;
     return -1;
-}
-
-float scaleMix(float a, float b, float c, float d) noexcept {
-    return std::max(std::max(a, b), std::max(c, d));
 }
 } // namespace
 
@@ -215,9 +211,7 @@ void AlesisFxAsic::reset() {
     delaySamplesR = 11200;
 
     dirtyMicrocodeBytes_ = 0;
-    pllDivider_ = 0x6Du;
     paramAddr_ = 0;
-    paramRegs_.fill(0);
     lfoRateReg_.fill(0);
     lfoDepthReg_.fill(0);
     microcodeLoaded_ = false;
@@ -305,12 +299,7 @@ void AlesisFxAsic::write8(int off, uint8_t val) {
     if (off == 0x0A) {
         // Firmware (0x017870, 0x0067A8) writes 0xFFB8=addr, 0xFFB9=lo, 0xFFBA=hi (commit).
         const uint16_t packed = static_cast<uint16_t>((static_cast<uint16_t>(val) << 8) | regs[0x09]);
-        paramRegs_[paramAddr_] = packed;
-        updateParamReg(paramAddr_);
-        return;
-    }
-    if (off == 0x0B) {
-        pllDivider_ = val;
+        updateParamReg(paramAddr_, packed);
         return;
     }
     if (off == 0x0C) {
@@ -338,12 +327,12 @@ void AlesisFxAsic::commitMicrocode(size_t slot) {
     syncFromMicrocode();
 }
 
-void AlesisFxAsic::updateParamReg(uint8_t addr) noexcept {
+void AlesisFxAsic::updateParamReg(uint8_t addr, uint16_t value) noexcept {
     // 0x017840..0x01786F maps LFO slot d6 (0..3) to bits 0 & 2 of addr (bit 1: 0=depth, 1=rate),
     // covering 0x10/12, 0x34/36, 0x71/73, and 0xF0..F7 while ignoring control regs 0x00/02/04.
     if (addr < 0x10u || (addr & 0x08u) != 0u) return;
     const size_t slot = static_cast<size_t>(((addr & 1u) << 1) | ((addr >> 2) & 1u));
-    const uint16_t mag = static_cast<uint16_t>(paramRegs_[addr] & 0x7FFFu);
+    const uint16_t mag = static_cast<uint16_t>(value & 0x7FFFu);
     if ((addr & 2u) != 0u) {
         lfoRateReg_[slot] = mag;
     }
@@ -494,8 +483,8 @@ void AlesisFxAsic::syncFromMicrocode() {
             busRevSend_[1] = mcCoeffPairNorm(microcode[0x30], microcode[0x32]);
             busRevSend_[2] = mcCoeffPairNorm(microcode[0x33], microcode[0x34]);
             busRevSend_[3] = mcCoeffPairNorm(microcode[0x35], microcode[0x36]);
-            chorusMix = scaleMix(busPitchMix_[0], busPitchMix_[1], busPitchMix_[2], 0.0f);
-            delayMix = scaleMix(busDelayMix_[0], busDelayMix_[1], busDelayMix_[2], busDelayMix_[3]);
+            chorusMix = std::max({ busPitchMix_[0], busPitchMix_[1], busPitchMix_[2] });
+            delayMix = std::max({ busDelayMix_[0], busDelayMix_[1], busDelayMix_[2], busDelayMix_[3] });
         }
         if (configMode == 0u) {
             decodeDelayPair(0x0Cu, 0x000D00u, busDelayMix_[0], 0x1Cu, 0x00B5C0u, busDelayMix_[1]);
@@ -510,6 +499,11 @@ void AlesisFxAsic::syncFromMicrocode() {
     if (configMode == 1u) {
         busPitchMix_.fill(0.0f);
         busDelayMix_.fill(0.0f);
+        chorusMix = 0.0f;
+        delayMix = 0.0f;
+        reverbDecay = 0.80f;
+        reverbDamp_ = 0.25f;
+        reverbMix = 0.35f;
         busRevSend_ = {{ 0.80f, 0.50f, 1.0f, 0.80f }};
         applyLfoParams();
         return;
@@ -718,6 +712,16 @@ void AlesisFxAsic::processSampleSplit(
     float s3L, float s3R,
     float& outL, float& outR,
     float& wetOutL, float& wetOutR) {
+    dryL = sanitizeSample(dryL);
+    dryR = sanitizeSample(dryR);
+    s0L = sanitizeSample(s0L);
+    s0R = sanitizeSample(s0R);
+    s1L = sanitizeSample(s1L);
+    s1R = sanitizeSample(s1R);
+    s2L = sanitizeSample(s2L);
+    s2R = sanitizeSample(s2R);
+    s3L = sanitizeSample(s3L);
+    s3R = sanitizeSample(s3R);
     busLevels[0] = flushDenormal(busLevels[0] * 0.999f + std::fabs(s0L + s0R) * 0.0005f);
     busLevels[1] = flushDenormal(busLevels[1] * 0.999f + std::fabs(s1L + s1R) * 0.0005f);
     busLevels[2] = flushDenormal(busLevels[2] * 0.999f + std::fabs(s2L + s2R) * 0.0005f);

@@ -100,7 +100,7 @@ public:
             return;
         if (suppressDepth_.load(std::memory_order_acquire) > 0)
             return;
-        changeGeneration_.fetch_add(1, std::memory_order_relaxed);
+        changeGeneration_.fetch_add(1, std::memory_order_release);
         dirty_.store(true, std::memory_order_release);
     }
 

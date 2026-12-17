@@ -24,7 +24,6 @@ bool isBlackKeyInOctave(int noteInOct) {
     return noteInOct == 1 || noteInOct == 3 || noteInOct == 6 || noteInOct == 8 || noteInOct == 10;
 }
 
-constexpr juce::int64 kSampleRomMinBytes = juce::int64{4} * 1024 * 1024;
 constexpr int kQwertyVelocity = 105;
 
 constexpr int kQwertyKeys[] = {
@@ -87,43 +86,9 @@ std::array<bool, 128> sampleHeldQwertyNotes() {
     return held;
 }
 
-bool zipContainsLargeRomImage(const juce::File& file) {
-    juce::ZipFile zip(file);
-    for (int i = 0; i < zip.getNumEntries(); ++i) {
-        const auto* entry = zip.getEntry(i);
-        if (entry == nullptr) continue;
-        if (entry->filename.endsWithChar('/') || entry->filename.endsWithChar('\\')) continue;
-        if (hasRomImageExtension(entry->filename.toLowerCase())
-            && entry->uncompressedSize >= kSampleRomMinBytes) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool isSampleRomFile(const juce::File& file) {
-    if (file.hasFileExtension(".zip")) {
-        return zipContainsLargeRomImage(file);
-    }
-    return file.getSize() >= kSampleRomMinBytes;
-}
-
-void routeDroppedFile(AlesisQs61Processor& proc, const juce::File& file) {
-    if (file.hasFileExtension(".sf2")) {
-        proc.loadSoundFontFile(file);
-        return;
-    }
-    if (file.hasFileExtension(".syx") || file.hasFileExtension(".qs61patch")) {
-        proc.importPatchFile(file);
-        return;
-    }
-    if (isSampleRomFile(file)) {
-        proc.loadSampleRomFile(file);
-        return;
-    }
-    if (!proc.loadFirmwareFile(file, false)) {
-        proc.loadSampleRomFile(file);
-    }
+juce::String soundFontDisplayName(const std::string& name) {
+    if (name.empty()) return "SoundFont";
+    return juce::String(name);
 }
 
 juce::String hex4(uint16_t v) {
@@ -211,9 +176,9 @@ bool pressQwertyKey(const juce::KeyPress& key, std::array<bool, 128>& notesDown,
     return true;
 }
 
-bool syncQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc) {
+bool syncQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc, bool isKeyDown) {
     const auto heldNow = sampleHeldQwertyNotes();
-    const bool allowKeyDown = !hasShortcutModifier(juce::ModifierKeys::getCurrentModifiers());
+    const bool allowKeyDown = isKeyDown && !hasShortcutModifier(juce::ModifierKeys::getCurrentModifiers());
     bool changed = false;
     for (size_t note = 0; note < notesDown.size(); ++note) {
         if (allowKeyDown && heldNow[note] && !notesDown[note]) {
@@ -248,6 +213,7 @@ Qs61Panel::Qs61Panel(AlesisQs61Processor& proc) : proc_(proc) {
 }
 
 Qs61Panel::~Qs61Panel() {
+    fileChooser_.reset();
     stopTimer();
     releaseAllQwertyNotes();
     endGesture();
@@ -547,11 +513,9 @@ void Qs61Panel::paintFrontPanelSilkscreen(juce::Graphics& g) {
     g.drawText("MIDI IN   MIDI OUT   MIDI THRU", juce::Rectangle<float>(346.0f, 50.0f, 152.0f, 10.0f), juce::Justification::centredLeft, false);
     g.drawText("SUS PEDAL   PEDAL 1",    juce::Rectangle<float>(546.0f, 50.0f, 114.0f, 10.0f), juce::Justification::centredLeft, false);
     g.drawText("SERIAL PORT   < PC  MAC >", juce::Rectangle<float>(704.0f, 50.0f, 140.0f, 10.0f), juce::Justification::centredLeft, false);
-    const juce::String cardLabel = snap_.hw.hasExternalSampleRom
-        ? "PCMCIA EXPANSION CARDS  [16MB SROM]"
-        : (snap_.hasSoundFont
-            ? "PCMCIA EXPANSION CARDS  [SF2 BANK]"
-            : "PCMCIA EXPANSION CARDS  [VIRTUAL SROM]");
+    const char* cardLabel = "PCMCIA EXPANSION CARDS  [VIRTUAL SROM]";
+    if (snap_.hasSoundFont) cardLabel = "PCMCIA EXPANSION CARDS  [SF2 BANK]";
+    if (snap_.hw.hasExternalSampleRom) cardLabel = "PCMCIA EXPANSION CARDS  [16MB SROM]";
     g.drawText(cardLabel, juce::Rectangle<float>(888.0f, 50.0f, 240.0f, 10.0f), juce::Justification::centredLeft, false);
 
     // Authentic ALESIS wordmark (top-left above wheels) & QS6.1 double-line badge (bottom-right)
@@ -917,11 +881,10 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
         row("Instr: " + juce::String(static_cast<int64_t>(c.instructions)) + "  Cycles: " + juce::String(static_cast<int64_t>(c.cycles / 1000)) + "k", juce::Colour(0xFF939DA8));
         row("MIDI In: " + juce::String(static_cast<int64_t>(snap_.hw.midiInCount))
             + "B   MIDI Out: " + juce::String(static_cast<int64_t>(snap_.hw.midiOutCount)) + "B", juce::Colour(0xFF939DA8));
-        const juce::String sampleBankRow = snap_.hw.hasExternalSampleRom
-            ? juce::String("Sample ROM: 16MB External SROM")
-            : (snap_.hasSoundFont
-                ? juce::String("SoundFont: ") + juce::String(snap_.soundFontFileName)
-                : juce::String("Virtual SROM Waves: ") + juce::String(snap_.hw.virtualWaveCount));
+        juce::String sampleBankRow;
+        if (snap_.hw.hasExternalSampleRom) sampleBankRow = "Sample ROM: 16MB External SROM";
+        if (sampleBankRow.isEmpty() && snap_.hasSoundFont) sampleBankRow = "SoundFont: " + soundFontDisplayName(snap_.soundFontFileName);
+        if (sampleBankRow.isEmpty()) sampleBankRow = "Virtual SROM Waves: " + juce::String(snap_.hw.virtualWaveCount);
         row(sampleBankRow, juce::Colour(0xFFB5D89B));
     }
 
@@ -981,7 +944,7 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
             }
             char line[64];
             std::snprintf(line, sizeof(line), "%02d  %06X  %04X  %04X  %04X  B%d",
-                v.index, v.startAddr & 0xFFFFFFu, v.phaseInc, v.filterCur, v.ampCur, (v.routeReg >> 4) & 3);
+                v.index, v.startAddr & 0xFFFFFFu, v.phaseInc, v.filterCur, v.ampCur, (v.routeReg >> 2) & 3);
             g.setColour(juce::Colour(0xFFD5E6CC));
             g.drawText(line, cSg.getX() + 12.0f, ty, cSg.getWidth() - 24.0f, 15.0f, juce::Justification::centredLeft, false);
             ty += 16.0f;
@@ -1082,7 +1045,7 @@ void Qs61Panel::paintDragOverlay(juce::Graphics& g) {
     g.drawText("DROP ALESIS QS6.1 ROM / SF2 (.bin / .sf2 / .zip)", box.withTrimmedBottom(60.0f), juce::Justification::centred, false);
     g.setColour(juce::Colour(0xFFC2E8A8));
     g.setFont(juce::FontOptions(14.0f, juce::Font::plain));
-    g.drawText("Supports 512 KB Firmware EPROM, 16 MB Sound ROM, or .sf2 SoundFont", box.withTrimmedTop(70.0f), juce::Justification::centred, false);
+    g.drawText("Supports 512 KB Firmware EPROM, 16 MB Sound ROM, .sf2 SoundFont, .syx, or .qs61patch", box.withTrimmedTop(70.0f), juce::Justification::centred, false);
 }
 
 void Qs61Panel::paint(juce::Graphics& g) {
@@ -1423,9 +1386,9 @@ void Qs61Panel::mouseMove(const juce::MouseEvent& e) {
         return;
     }
     if (ub >= 0 && utilButtons_[static_cast<size_t>(ub)].id == "load_srom") {
-        const juce::String cur = snap_.hw.hasExternalSampleRom
-            ? juce::String(snap_.sromFileName.empty() ? "16MB SROM" : snap_.sromFileName)
-            : (snap_.hasSoundFont ? juce::String(snap_.soundFontFileName) : juce::String("Virtual SROM"));
+        juce::String cur = "Virtual SROM";
+        if (snap_.hasSoundFont) cur = soundFontDisplayName(snap_.soundFontFileName);
+        if (snap_.hw.hasExternalSampleRom) cur = snap_.sromFileName.empty() ? "16MB SROM" : snap_.sromFileName;
         onHoverInfo("Sample ROM / SoundFont", cur, -1, false, false,
                     "Click to load 16 MB Sound ROM or .sf2 SoundFont; right-click to unload SoundFont");
         return;
@@ -1451,7 +1414,7 @@ void Qs61Panel::releaseAllQwertyNotes() {
     releaseQwertyNotes(qwertyKeysDown_, proc_);
 }
 
-void Qs61Panel::focusLost(FocusChangeType /*cause*/) {
+void Qs61Panel::focusLost(FocusChangeType) {
     releaseAllQwertyNotes();
 }
 
@@ -1460,9 +1423,9 @@ bool Qs61Panel::keyPressed(const juce::KeyPress& key) {
     return pressQwertyKey(key, qwertyKeysDown_, proc_);
 }
 
-bool Qs61Panel::keyStateChanged(bool) {
+bool Qs61Panel::keyStateChanged(bool isKeyDown) {
     if (!qwertyEnabled_) return false;
-    return syncQwertyNotes(qwertyKeysDown_, proc_);
+    return syncQwertyNotes(qwertyKeysDown_, proc_, isKeyDown);
 }
 
 void Qs61Panel::handleUtilAction(const juce::String& id) {
@@ -1492,41 +1455,39 @@ void Qs61Panel::handleUtilAction(const juce::String& id) {
 }
 
 void Qs61Panel::openFirmwareChooser() {
+    if (fileChooser_ != nullptr) return;
     auto startDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
     fileChooser_ = std::make_unique<juce::FileChooser>(
         "Select Alesis QS6.1 Firmware ROM (.bin / .rom / .img / .zip)", startDir, "*.bin;*.rom;*.img;*.zip");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this](const juce::FileChooser& fc) {
-            auto file = fc.getResult();
-            if (!file.existsAsFile()) {
-                return;
-            }
-            proc_.loadFirmwareFile(file, false);
-            refreshSnapshot();
-            repaint();
+        [safe = juce::Component::SafePointer<Qs61Panel>(this)](const juce::FileChooser& fc) {
+            const auto file = fc.getResult();
+            if (safe == nullptr) return;
+            safe->fileChooser_.reset();
+            if (!file.existsAsFile()) return;
+            safe->proc_.loadFirmwareFile(file, false);
+            safe->refreshSnapshot();
+            safe->repaint();
         });
 }
 
 void Qs61Panel::openSampleRomChooser() {
+    if (fileChooser_ != nullptr) return;
     auto startDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
     fileChooser_ = std::make_unique<juce::FileChooser>(
         "Select Optional 16 MB Sample Sound ROM or SoundFont (.bin / .rom / .img / .srom / .sf2 / .zip)",
         startDir, "*.bin;*.rom;*.img;*.srom;*.sf2;*.zip");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [this](const juce::FileChooser& fc) {
-            auto file = fc.getResult();
-            if (!file.existsAsFile()) {
-                return;
-            }
-            if (file.hasFileExtension(".sf2")) {
-                proc_.loadSoundFontFile(file);
-                refreshSnapshot();
-                repaint();
-                return;
-            }
-            proc_.loadSampleRomFile(file);
-            refreshSnapshot();
-            repaint();
+        [safe = juce::Component::SafePointer<Qs61Panel>(this)](const juce::FileChooser& fc) {
+            const auto file = fc.getResult();
+            if (safe == nullptr) return;
+            safe->fileChooser_.reset();
+            if (!file.existsAsFile()) return;
+            const bool isSf2 = file.hasFileExtension(".sf2");
+            if (isSf2) safe->proc_.loadSoundFontFile(file);
+            if (!isSf2) safe->proc_.loadSampleRomFile(file);
+            safe->refreshSnapshot();
+            safe->repaint();
         });
 }
 
@@ -1535,12 +1496,13 @@ void Qs61Panel::showSampleRomContextMenu() {
     menu.addItem(1, "Load Sample ROM / SoundFont (.sf2)...");
     if (snap_.hasSoundFont) {
         menu.addSeparator();
-        const juce::String label = snap_.soundFontFileName.empty()
-            ? juce::String("Unload SoundFont")
-            : juce::String("Unload SoundFont (") + juce::String(snap_.soundFontFileName) + ")";
+        juce::String label = "Unload SoundFont";
+        if (!snap_.soundFontFileName.empty()) {
+            label += " (" + juce::String(snap_.soundFontFileName) + ")";
+        }
         menu.addItem(2, label);
     }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
         [safe = juce::Component::SafePointer<Qs61Panel>(this)](int result) {
             if (safe == nullptr) return;
             if (result == 1) {
@@ -1558,7 +1520,7 @@ void Qs61Panel::showSampleRomContextMenu() {
 bool Qs61Panel::isInterestedInFileDrag(const juce::StringArray& files) {
     for (const auto& f : files) {
         const auto low = f.toLowerCase();
-        if (hasRomImageExtension(low) || low.endsWith(".zip") || low.endsWith(".syx") || low.endsWith(".sf2")) {
+        if (hasRomImageExtension(low) || low.endsWith(".zip") || low.endsWith(".syx") || low.endsWith(".qs61patch") || low.endsWith(".sf2")) {
             return true;
         }
     }
@@ -1577,7 +1539,7 @@ void Qs61Panel::fileDragExit(const juce::StringArray&) {
 
 void Qs61Panel::loadDroppedFile(const juce::File& file) {
     if (!file.existsAsFile()) return;
-    routeDroppedFile(proc_, file);
+    proc_.importPatchFile(file);
     refreshSnapshot();
     repaint();
 }

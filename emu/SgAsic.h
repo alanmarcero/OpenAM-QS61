@@ -27,6 +27,8 @@ struct SgVoiceState {
     bool isAux = false;
     uint8_t stealPolls = 0;
     float lastSample = 0.0f;
+    uint8_t lastRouteReg = 0x32;
+    uint8_t lastPanReg = 0x00;
     const SynthWaveCacheEntry* cachedWave = nullptr;
     uint32_t cachedGen = 0;
     double overridePos = 0.0;
