@@ -110,7 +110,8 @@ public:
     void renderAudio48k(float* outL, float* outR, int numFrames);
     void renderAudioMulti48k(float* mainL, float* mainR,
                              float* dryL, float* dryR,
-                             float* wetL, float* wetR, int numFrames);
+                             float* wetL, float* wetR, int numFrames,
+                             float* auxL = nullptr, float* auxR = nullptr);
     void renderAudioInterleaved48k(float* outStereo, int numFrames);
 
     void setTurboMidi(bool enabled) noexcept { periph.sci0.turboMidi = enabled; }

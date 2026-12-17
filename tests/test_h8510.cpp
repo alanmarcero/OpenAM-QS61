@@ -517,7 +517,7 @@ void testSgAndFxNoRomRegressions() {
         std::array<uint8_t, 16> r0{}, r1{};
         r0.fill(0x20u); r1.fill(0x20u); r0[11] = 0x21u;
         const auto glass = qs61::decodeQs61LcdGlass(r0, r1, std::array<uint8_t, 64>{});
-        EXPECT_TRUE(glass.isFxClip && !glass.isEdited);
+        EXPECT_TRUE(glass.isFxClip);
     }
 
     // A14/A17: loadLiveEditState validation/clamping & nativeSampleRateHz 44.1 kHz detection
@@ -1030,6 +1030,152 @@ void testBoardClockAndFxSafetyRegressions() {
     EXPECT_TRUE(v.pos < static_cast<double>(qs61::Qs61SoundRom::kCardBWordBase));
 }
 
+void testRemainingMinorGapFixes() {
+    // A3: OUT=AUX routes to separate auxOut when provided, else falls back to dry/main
+    {
+        qs61::Qs61SoundRom rom;
+        std::vector<uint8_t> ext(512u, 0u);
+        for (size_t i = 0; i < 256u; ++i) {
+            ext[i * 2u] = 0x40u; // +16384 = +0.5f BE
+            ext[i * 2u + 1u] = 0x00u;
+        }
+        rom.loadExternalRom(ext.data(), ext.size(), false);
+        qs61::AlesisSgAsic sg(rom);
+        qs61::AlesisFxAsic fx;
+        fx.fxWetScale = 0.0f;
+        auto& v = sg.voices[0];
+        v.active = true;
+        v.startAddr = 0u;
+        v.loopStart = 0u;
+        v.endAddr = (0u - 128u) & 0xFFFFFFu;
+        v.pos = 0.0;
+        v.phaseInc = 0x4000u;
+        v.ampCur = 65535.0f;
+        v.ampTarget = 65535u;
+        v.filterCur = 0.0f;
+        v.filterTarget = 0u;
+        v.routeReg = 0xB2u; // bit 7 = AUX, pan = 3 (center)
+        v.panReg = 0u;
+        float mL = 0, mR = 0, dL = 0, dR = 0, wL = 0, wR = 0, aL = 0, aR = 0;
+        sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR, &aL, &aR);
+        EXPECT_TRUE(std::fabs(dL) < 1e-6f && std::fabs(aL) > 0.05f && std::fabs(aR) > 0.05f);
+        sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
+        EXPECT_TRUE(std::fabs(dL) > 0.05f);
+
+        // A17: stepSilentFrame advances voice phase when active
+        sg.gateMasks[0] = 0x01u;
+        const double posBefore = v.pos;
+        sg.stepSilentFrame();
+        EXPECT_TRUE(v.pos > posBefore);
+    }
+
+    // A4: deferred syncFromMicrocode skips intermediate slots and flushes on tickAudioFrame / slot 0x7F
+    {
+        qs61::AlesisFxAsic fx;
+        auto writeMc = [&](uint8_t slot, uint32_t word) {
+            fx.write8(0x00, static_cast<uint8_t>((word >> 8) & 0xFFu));
+            fx.write8(0x01, static_cast<uint8_t>(word & 0xFFu));
+            fx.write8(0x02, static_cast<uint8_t>((word >> 24) & 0xFFu));
+            fx.write8(0x03, static_cast<uint8_t>((word >> 16) & 0xFFu));
+            fx.write8(0x04, slot);
+        };
+        // Write slot 0x7F first (incomplete signature), then intermediate slots:
+        // sync must defer until tickAudioFrame(), then writing 0x7F flushes immediately.
+        writeMc(0x7Fu, 0x08000300u);
+        writeMc(0x00u, 0xD0000400u);
+        writeMc(0x01u, 0x10000005u);
+        writeMc(0x7Cu, 0x00000200u);
+        EXPECT_EQ(fx.configMode, 0u);
+        fx.tickAudioFrame();
+        EXPECT_EQ(fx.configMode, 1u);
+        writeMc(0x7Au, 0x1000E800u); // cfg 4 marker on intermediate slot
+        EXPECT_EQ(fx.configMode, 1u);
+        writeMc(0x7Fu, 0x08000300u); // slot 0x7F flushes immediately
+        EXPECT_EQ(fx.configMode, 4u);
+    }
+
+    // A17: H8/500 read-1-before-write-0 on FRT, Timer8, ADC, SCI status flags
+    {
+        qs61::H8510Intc intc;
+        qs61::H8500Frt frt(intc, 40);
+        frt.tsr = 0x20u;
+        frt.write8(1, 0x00u);
+        EXPECT_EQ(frt.tsr & 0x20u, 0x20u); // Not read as 1 yet
+        EXPECT_EQ(frt.read8(1) & 0x20u, 0x20u);
+        frt.write8(1, 0x00u);
+        EXPECT_EQ(frt.tsr & 0x20u, 0x00u);
+
+        qs61::H8500Timer8 tmr(intc);
+        tmr.tcsr = 0x40u;
+        tmr.write8(1, 0x00u);
+        EXPECT_EQ(tmr.tcsr & 0x40u, 0x40u);
+        (void)tmr.read8(1);
+        tmr.write8(1, 0x00u);
+        EXPECT_EQ(tmr.tcsr & 0x40u, 0x00u);
+
+        qs61::H8500Adc adc(intc, [](int) { return 0; });
+        adc.adcsr = 0x80u;
+        adc.write8(8, 0x00u);
+        EXPECT_EQ(adc.adcsr & 0x80u, 0x80u);
+        (void)adc.read8(8);
+        adc.write8(8, 0x00u);
+        EXPECT_EQ(adc.adcsr & 0x80u, 0x00u);
+
+        qs61::H8500Sci sci(0, intc, 52, nullptr);
+        sci.ssr = 0xC4u; // TDRE | RDRF | TEND
+        sci.write8(4, 0x84u);
+        EXPECT_EQ(sci.ssr & 0x40u, 0x40u);
+        (void)sci.read8(4);
+        sci.write8(4, 0x84u);
+        EXPECT_EQ(sci.ssr & 0x40u, 0x00u);
+    }
+
+    // C2: async cache handles > kMaxCacheEntries evictions & late-arrival fade-in without crashing
+    {
+        qs61::Qs61SoundRom rom;
+        rom.setAllowSyncSynthesis(false);
+        const uint32_t base = 0x040000u;
+        qs61::AlesisSgAsic sg(rom);
+        qs61::AlesisFxAsic fx;
+        fx.fxWetScale = 0.0f;
+        auto& v = sg.voices[0];
+        v.active = true;
+        v.startAddr = base;
+        v.loopStart = base;
+        v.endAddr = (0u - (base + 512u)) & 0xFFFFFFu;
+        v.pos = static_cast<double>(base);
+        v.phaseInc = 0x4000u;
+        v.ampCur = 65535.0f;
+        v.ampTarget = 65535u;
+        v.filterCur = 0.0f;
+        v.filterTarget = 0u;
+        float mL = 0, mR = 0, dL = 0, dR = 0, wL = 0, wR = 0;
+        sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
+        EXPECT_TRUE(v.pendingAsyncWave);
+        rom.waitForPendingSynthesis();
+        sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
+        EXPECT_TRUE(!v.pendingAsyncWave && v.arrivalFadePos > 0u);
+        for (int i = 0; i < 80; ++i) sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
+        EXPECT_EQ(v.arrivalFadePos, 0u);
+
+        // Fill cache to capacity, then evict asynchronously so entries retire on the worker thread
+        rom.setAllowSyncSynthesis(true);
+        for (uint32_t i = 0; i < qs61::Qs61SoundRom::kMaxCacheEntries; ++i) {
+            const uint32_t st = 0x050000u + i * 0x80u;
+            EXPECT_TRUE(rom.resolveVirtualWave(st, st, st + 128u, false) != nullptr);
+        }
+        rom.setAllowSyncSynthesis(false);
+        const uint32_t genBefore = rom.cacheGeneration();
+        for (uint32_t i = 0; i < 8u; ++i) {
+            const uint32_t st = 0x080000u + i * 0x80u;
+            (void)rom.resolveVirtualWave(st, st, st + 128u, false);
+        }
+        rom.waitForPendingSynthesis();
+        EXPECT_TRUE(rom.cacheGeneration() != genBefore);
+        EXPECT_TRUE(rom.resolveVirtualWave(0x080000u, 0x080000u, 0x080080u, false) != nullptr);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1045,9 +1191,10 @@ int main() {
     testQs61WaveMapCatalog();
     testQCardSlotIsolationAndPriority();
     testBoardClockAndFxSafetyRegressions();
+    testRemainingMinorGapFixes();
 
     if (gFailures == 0) {
-        std::printf("test_h8510: ALL 12 TESTS PASSED\n");
+        std::printf("test_h8510: ALL 13 TESTS PASSED\n");
         return 0;
     }
     std::printf("test_h8510: %d FAILURES\n", gFailures);

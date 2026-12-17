@@ -25,6 +25,7 @@ constexpr float kMaxFilterPole = 65535.0f / 65536.0f;
 constexpr float kStealPollDecay = 0.85f;
 constexpr uint8_t kMaxStealPolls = 30u;
 constexpr uint8_t kDeclickSamples = 128u; // ~2.67 ms linear fade-out at 48 kHz
+constexpr uint8_t kArrivalFadeSamples = 64u; // ~1.33 ms fade-in on late async cache arrival
 constexpr uint32_t kVirtualAudioBaseAddr = 0x020000u;
 
 struct PanGains {
@@ -112,6 +113,7 @@ void clearVoiceCacheAndOverride(SgVoiceState& v) noexcept {
     v.overrideHasLooped = false;
     v.overrideInitialized = false;
     v.lpFineActive = false;
+    v.arrivalFadePos = 0u;
 }
 
 float readVoiceSample(uint32_t idx, uint32_t effEnd, bool isOneShot, bool useExternal,
@@ -332,6 +334,8 @@ void AlesisSgAsic::reset() {
     lastRomReadAddr = 0;
     declickL_ = DeclickRamp{};
     declickR_ = DeclickRamp{};
+    declickAuxL_ = DeclickRamp{};
+    declickAuxR_ = DeclickRamp{};
     declickFx_.fill(DeclickRamp{});
     for (int i = 0; i < 64; ++i) {
         voices[static_cast<size_t>(i)] = SgVoiceState{};
@@ -412,8 +416,8 @@ void AlesisSgAsic::captureDeclickFraction(SgVoiceState& v, float fraction) {
         return;
     }
     const PanGains pan = decodePanGains(v.lastRouteReg);
-    addDeclick(declickL_, drop * pan.left);
-    addDeclick(declickR_, drop * pan.right);
+    addDeclick(pan.isAux ? declickAuxL_ : declickL_, drop * pan.left);
+    addDeclick(pan.isAux ? declickAuxR_ : declickR_, drop * pan.right);
     if (v.lastPanReg != 0u) {
         addDeclick(declickFx_[decodeFxBus(v.lastRouteReg)], drop * computeFxSend(v.lastPanReg));
     }
@@ -465,6 +469,8 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
                 voice.lastRouteReg = voice.routeReg;
                 voice.lastPanReg = voice.panReg;
                 voice.stealPolls = 0;
+                voice.pendingAsyncWave = false;
+                voice.arrivalFadePos = 0u;
             }
             if (!en && voice.active && (voice.ampCur > 0.0f || voice.lastSample != 0.0f)) {
                 captureDeclickFraction(voice, 1.0f);
@@ -486,6 +492,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             v.pos = static_cast<double>(addr);
             v.hasLooped = false;
             v.stealPolls = 0;
+            v.pendingAsyncWave = false;
             clearVoiceCacheAndOverride(v);
             updateOneShotFlag(v);
             break;
@@ -595,6 +602,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             v.phaseInc = 0;
             v.hasLooped = false;
             v.stealPolls = 0;
+            v.pendingAsyncWave = false;
             clearVoiceCacheAndOverride(v);
             break;
         case 0x42: {
@@ -625,6 +633,60 @@ void AlesisSgAsic::updateOneShotFlag(SgVoiceState& v) {
     v.isOneShot = (loopLen <= 8u);
 }
 
+namespace {
+void advanceVoicePositionOnly(SgVoiceState& v, const VoiceBounds& bounds, double step,
+                              bool useExternalVoice, uint32_t cacheGen) noexcept {
+    bool overrideFinished = false;
+    OverrideView ov{};
+    if (v.overrideInitialized && makeOverrideView(v, useExternalVoice, cacheGen, ov)) {
+        const bool alreadyAtEnd = ov.isOneShot && v.overridePos >= static_cast<double>(ov.loopEnd);
+        overrideFinished = alreadyAtEnd || advanceOverridePos(v, ov, computeOverrideStep(v, ov, step));
+    }
+    if (overrideFinished) {
+        v.pos = static_cast<double>(bounds.effEnd);
+        return;
+    }
+    advanceVoicePos(v, bounds, step);
+    if (v.overrideInitialized && ov.isOneShot && v.pos >= static_cast<double>(bounds.effEnd)) {
+        v.pos = static_cast<double>(bounds.lastIdx);
+    }
+}
+} // namespace
+
+void AlesisSgAsic::stepSilentFrame() {
+    uint8_t anyGate = 0u;
+    for (uint8_t m : gateMasks) anyGate |= m;
+    bool anyDeclick = declickL_.samplesLeft > 0u || declickR_.samplesLeft > 0u
+                   || declickAuxL_.samplesLeft > 0u || declickAuxR_.samplesLeft > 0u;
+    for (const auto& r : declickFx_) {
+        anyDeclick = anyDeclick || r.samplesLeft > 0u;
+    }
+    if (anyGate == 0u && !anyDeclick) return;
+
+    tickDeclick(declickL_);
+    tickDeclick(declickR_);
+    tickDeclick(declickAuxL_);
+    tickDeclick(declickAuxR_);
+    for (auto& r : declickFx_) tickDeclick(r);
+
+    const bool useExternal = soundRom_.hasExternalRom();
+    const double invUnity = invPitchUnity();
+    for (auto& v : voices) {
+        if (!v.active) continue;
+        const float rampCoeff = ((v.routeReg & 0x03u) == 0x01u) ? kFastRampCoeff : kNormalRampCoeff;
+        v.ampCur += (static_cast<float>(v.ampTarget) - v.ampCur) * rampCoeff;
+        v.filterCur += (static_cast<float>(v.filterTarget) - v.filterCur) * rampCoeff;
+        if (v.ampCur < 1.0f && v.ampTarget == 0) v.ampCur = 0.0f;
+        if (v.filterTarget == 0 && v.filterCur < 1e-20f) v.filterCur = 0.0f;
+        v.lastSample = 0.0f;
+        const bool useExternalVoice = useExternal || v.startAddr >= Qs61SoundRom::kInternalWordLimit;
+        const uint32_t cacheGen = useExternalVoice ? 0u : soundRom_.cacheGeneration();
+        advanceVoicePositionOnly(v, computeVoiceBounds(v), static_cast<double>(v.phaseInc) * invUnity,
+                                 useExternalVoice, cacheGen);
+        applyOnePoleFilter(v, 0.0f);
+    }
+}
+
 void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& outL, float& outR) {
     float dryL = 0.0f, dryR = 0.0f, wetL = 0.0f, wetR = 0.0f;
     renderSampleMulti(fxAsic, masterVol, outL, outR, dryL, dryR, wetL, wetR);
@@ -633,10 +695,20 @@ void AlesisSgAsic::renderSample(AlesisFxAsic& fxAsic, float masterVol, float& ou
 void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
                                      float& outL, float& outR,
                                      float& dryOutL, float& dryOutR,
-                                     float& wetOutL, float& wetOutR) {
+                                     float& wetOutL, float& wetOutR,
+                                     float* auxOutL, float* auxOutR) {
     // Tick de-click ramps before the voice loop so one-shot ends captured on this frame start on the next
+    const bool splitAux = (auxOutL != nullptr && auxOutR != nullptr);
     float dryL = tickDeclick(declickL_);
     float dryR = tickDeclick(declickR_);
+    float auxL = tickDeclick(declickAuxL_);
+    float auxR = tickDeclick(declickAuxR_);
+    if (!splitAux) {
+        dryL += auxL;
+        dryR += auxR;
+        auxL = 0.0f;
+        auxR = 0.0f;
+    }
     std::array<float, 4> fxSendBus{};
     for (size_t bus = 0; bus < 4; ++bus) {
         fxSendBus[bus] = tickDeclick(declickFx_[bus]);
@@ -667,32 +739,26 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         if (v.ampCur < 1.0f && v.ampTarget == 0) {
             v.ampCur = 0.0f;
             v.lastSample = 0.0f;
-            bool overrideFinished = false;
-            OverrideView ov{};
-            if (v.overrideInitialized && makeOverrideView(v, useExternalVoice, cacheGen, ov)) {
-                const bool alreadyAtEnd = ov.isOneShot && v.overridePos >= static_cast<double>(ov.loopEnd);
-                overrideFinished = alreadyAtEnd || advanceOverridePos(v, ov, computeOverrideStep(v, ov, step));
-            }
-            if (overrideFinished) {
-                v.pos = static_cast<double>(bounds.effEnd);
-            }
-            if (!overrideFinished) {
-                advanceVoicePos(v, bounds, step);
-                if (v.overrideInitialized && ov.isOneShot && v.pos >= static_cast<double>(bounds.effEnd)) {
-                    v.pos = static_cast<double>(bounds.lastIdx);
-                }
-            }
+            advanceVoicePositionOnly(v, bounds, step, useExternalVoice, cacheGen);
             applyOnePoleFilter(v, 0.0f);
             continue;
         }
 
         const bool oneShotDone = v.isOneShot && !v.overrideInitialized
             && v.pos >= static_cast<double>(bounds.effEnd);
+        const bool hadWave = (v.cachedWave != nullptr);
         if (!useExternalVoice && !oneShotDone && (v.cachedWave == nullptr || v.cachedGen != cacheGen)) {
             v.cachedWave = soundRom_.resolveVirtualWave(
                 v.startAddr, bounds.effLoopStart, bounds.effEnd, v.isOneShot);
             cacheGen = soundRom_.cacheGeneration();
             v.cachedGen = cacheGen;
+            if (v.cachedWave == nullptr) {
+                v.pendingAsyncWave = true;
+            }
+            if (v.cachedWave != nullptr && v.pendingAsyncWave && !hadWave) {
+                v.pendingAsyncWave = false;
+                v.arrivalFadePos = 1u;
+            }
         }
 
         float raw = 0.0f;
@@ -700,15 +766,27 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
 
         const float y1 = applyOnePoleFilter(v, raw);
         const float amp = v.ampCur * (kVoiceGain / 65535.0f);
-        const float sig = y1 * amp;
+        float sig = y1 * amp;
+        if (v.arrivalFadePos > 0u) {
+            sig *= static_cast<float>(v.arrivalFadePos) / static_cast<float>(kArrivalFadeSamples);
+            if (++v.arrivalFadePos >= kArrivalFadeSamples) {
+                v.arrivalFadePos = 0u;
+            }
+        }
         v.lastSample = sig;
         v.lastRouteReg = v.routeReg;
         v.lastPanReg = v.panReg;
 
         const PanGains pan = decodePanGains(v.routeReg);
         v.isAux = pan.isAux;
-        dryL += sig * pan.left;
-        dryR += sig * pan.right;
+        if (pan.isAux && splitAux) {
+            auxL += sig * pan.left;
+            auxR += sig * pan.right;
+        }
+        if (!pan.isAux || !splitAux) {
+            dryL += sig * pan.left;
+            dryR += sig * pan.right;
+        }
 
         if (v.panReg != 0u) {
             fxSendBus[decodeFxBus(v.routeReg)] += sig * computeFxSend(v.panReg);
@@ -737,6 +815,10 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
     dryOutR = dryR * masterVol;
     wetOutL = wetL * masterVol;
     wetOutR = wetR * masterVol;
+    if (splitAux) {
+        *auxOutL = auxL * masterVol;
+        *auxOutR = auxR * masterVol;
+    }
 
     peakL = std::max(peakL * 0.9992f, std::fabs(outL));
     peakR = std::max(peakR * 0.9992f, std::fabs(outR));

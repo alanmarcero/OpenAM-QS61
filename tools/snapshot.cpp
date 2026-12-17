@@ -374,17 +374,35 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
                   "Regression: 96kHz 1-sample sub-block resampler produces finite audio");
         }
 
-        // zeroLatencyMode PDC switching (Lookahead=64 vs zeroLatencyMode=0)
+        // zeroLatencyMode PDC switching (96 kHz includes polyphase FIR group delay; zeroLatencyMode = 0)
         auto sLat = proc96.getExtendedSettings();
-        sLat.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Lookahead);
+        sLat.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::SoftClip);
         sLat.rt.zeroLatencyMode = false;
         proc96.applyExtendedSettings(sLat);
-        check(proc96.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples,
-              "Regression: Lookahead limiter reports 64-sample PDC latency");
+        const int firLat96 = proc96.getLatencySamples();
+        check(firLat96 > 0, "Regression: 96 kHz polyphase resampler reports positive FIR group delay");
+        sLat.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Lookahead);
+        proc96.applyExtendedSettings(sLat);
+        check(proc96.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples + firLat96,
+              "Regression: Lookahead limiter adds 64-sample PDC latency above FIR delay");
         sLat.rt.zeroLatencyMode = true;
         proc96.applyExtendedSettings(sLat);
         check(proc96.getLatencySamples() == 0,
               "Regression: zeroLatencyMode forces 0-sample PDC latency");
+
+        // 48 kHz native bypass reports exact 64-sample Lookahead latency with 0 FIR delay
+        proc96.prepareToPlay(48000.0, 256);
+        sLat.rt.zeroLatencyMode = false;
+        sLat.rt.limiterMode = static_cast<int>(suite::SafetyLimiter::Mode::Lookahead);
+        proc96.applyExtendedSettings(sLat);
+        check(proc96.getLatencySamples() == suite::SafetyLimiter::kLookaheadSamples,
+              "Regression: 48 kHz bypass + Lookahead reports exact 64-sample PDC latency");
+        check(proc96.getBusCount(false) == 4 && !proc96.getBus(false, 3)->isEnabled(),
+              "Regression: Aux Out stereo bus 3 is registered and disabled by default");
+        const auto& banks = proc96.patchManager().banks();
+        const bool hasSlotB = std::any_of(banks.begin(), banks.end(),
+                                          [](const suite::BankRecord& b) { return b.id == "qcard_slot_b"; });
+        check(hasSlotB, "Regression: QCard Slot B cartridge bank is registered");
 
         // Parameter lock protection across initPatch
         proc96.uiSetSlider(1, 0.73f);

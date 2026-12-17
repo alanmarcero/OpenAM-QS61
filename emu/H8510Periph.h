@@ -46,6 +46,7 @@ private:
 
     int subCycles_ = 0;
     int irqBase_ = 40;
+    mutable uint8_t readFlags_ = 0;
     H8510Intc& intc_;
 };
 
@@ -77,6 +78,7 @@ private:
     void syncIrqs();
 
     int subCycles_ = 0;
+    mutable uint8_t readFlags_ = 0;
     H8510Intc& intc_;
 };
 
@@ -118,6 +120,7 @@ private:
     int rxCycles_ = 0;
     bool txPending_ = false;
     bool tdrLoaded_ = false;
+    mutable uint8_t readFlags_ = 0;
     int channel_ = 0;
     int irqBase_ = 52;
     H8510Intc& intc_;
@@ -140,6 +143,7 @@ public:
 private:
     std::array<uint16_t, 4> addr_{};
     int convCycles_ = 0;
+    mutable uint8_t readFlags_ = 0;
     H8510Intc& intc_;
     std::function<int(int)> readChannel_;
 };

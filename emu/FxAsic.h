@@ -47,7 +47,10 @@ public:
     void clearAudioState();
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
-    void tickAudioFrame() { frameSyncBit ^= 1u; }
+    void tickAudioFrame() {
+        frameSyncBit ^= 1u;
+        flushMicrocodeIfDirty();
+    }
     bool is44k1Mode() const { return regs[0x0B] == 0x60u; }
 
     void processSampleSplit(
@@ -147,6 +150,7 @@ private:
     }
 
     void commitMicrocode(size_t slot);
+    void flushMicrocodeIfDirty();
     void clearConfigAuxState();
     void updateParamReg(uint8_t addr, uint16_t value) noexcept;
     void applyLfoParams() noexcept;
@@ -168,6 +172,7 @@ private:
     std::array<uint16_t, 4> lfoRateReg_{};
     std::array<uint16_t, 4> lfoDepthReg_{};
     bool microcodeLoaded_ = false;
+    bool microcodeDirty_ = false;
     bool lfoWritten_ = false;
 
     std::array<float, 4> busPitchMix_{};

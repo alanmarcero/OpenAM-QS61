@@ -258,18 +258,22 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) { processor_.renameUserPatchBank(id, n); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onDuplicateUserBank = [this](const juce::String& id) { processor_.duplicateUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
     cb.onDeleteUserBank = [this](const juce::String& id) { processor_.deleteUserPatchBank(id); if (patchBrowser_) patchBrowser_->reload(); };
-    cb.onLoadCartridge = [this](const juce::String&) {
+    cb.onLoadCartridge = [this](const juce::String& slotId) {
+        const int slot = (slotId == "qcard_slot_b") ? 1 : 0;
+        const juce::String title = (slot == 1)
+            ? "Load Alesis QCard Slot B Expansion ROM (.bin / .rom / .img / .zip)"
+            : "Load Alesis QCard Slot A Expansion ROM (.bin / .rom / .img / .zip)";
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Load Alesis QCard Expansion ROM (.bin / .rom / .img / .zip)",
+            title,
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
             "*.bin;*.rom;*.img;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
+                                  [safe = juce::Component::SafePointer<AlesisQs61Editor>(this), slot](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
                                       if (safe == nullptr) return;
                                       safe->fileChooser_.reset();
                                       if (!f.existsAsFile()) return;
-                                      safe->processor_.loadQCardFile(f);
+                                      safe->processor_.loadQCardFile(slot, f);
                                       if (safe->patchBrowser_) safe->patchBrowser_->reload();
                                   });
     };

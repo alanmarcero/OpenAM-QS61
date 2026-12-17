@@ -300,7 +300,7 @@ private:
                   [this](double v) { settings_.rt.velocityCurve = static_cast<float>(v); emitChange(); });
         addSlider("Aftertouch Curve:", -1.0, 1.0, 0.05, settings_.rt.aftertouchCurve,
                   [this](double v) { settings_.rt.aftertouchCurve = static_cast<float>(v); emitChange(); });
-        addSlider("Pitch Bend Override:", 0.0, 48.0, 1.0, settings_.rt.pitchBendRangeOverride,
+        addSlider("Pitch Bend Override (FW-capped):", 0.0, 48.0, 1.0, settings_.rt.pitchBendRangeOverride,
                   [this](double v) { settings_.rt.pitchBendRangeOverride = static_cast<int>(v); emitChange(); });
 
         auto *susInv = new juce::ToggleButton("Invert Sustain Pedal Polarity (CC 64)");
@@ -310,7 +310,7 @@ private:
         page->addAndMakeVisible(susInv);
         y += 26;
 
-        auto *mpeOn = new juce::ToggleButton("Enable MPE (Per-Note Bend / Slide CC74 / Pressure)");
+        auto *mpeOn = new juce::ToggleButton("Enable MPE (Multi-Ch; FW-limited)");
         mpeOn->setToggleState(settings_.rt.mpeEnabled, juce::dontSendNotification);
         mpeOn->setBounds(12, y, 330, 22);
         mpeOn->onClick = [this, mpeOn]() { settings_.rt.mpeEnabled = mpeOn->getToggleState(); emitChange(); };

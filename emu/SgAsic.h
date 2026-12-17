@@ -35,6 +35,8 @@ struct SgVoiceState {
     bool overrideHasLooped = false;
     bool overrideInitialized = false;
     bool lpFineActive = false; // Set when firmware cmd 0x88 observes pos >= loopStart (adds dw1[15:8])
+    bool pendingAsyncWave = false;
+    uint8_t arrivalFadePos = 0;
 };
 
 struct SgVoiceSnap {
@@ -83,11 +85,13 @@ public:
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
 
+    void stepSilentFrame();
     void renderSample(AlesisFxAsic& fxAsic, float masterVol, float& outL, float& outR);
     void renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
                            float& mainL, float& mainR,
                            float& dryOutL, float& dryOutR,
-                           float& wetOutL, float& wetOutR);
+                           float& wetOutL, float& wetOutR,
+                           float* auxOutL = nullptr, float* auxOutR = nullptr);
     SgAsicSnapshot snapshot() const;
 
 private:
@@ -111,6 +115,8 @@ private:
     Qs61SoundRom& soundRom_;
     DeclickRamp declickL_{};
     DeclickRamp declickR_{};
+    DeclickRamp declickAuxL_{};
+    DeclickRamp declickAuxR_{};
     std::array<DeclickRamp, 4> declickFx_{};
 };
 

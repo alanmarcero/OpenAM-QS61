@@ -61,30 +61,49 @@ public:
     struct PolyphaseResampler {
         static constexpr int kMaxTaps = 64;
         static constexpr int kPhases = 128;
+        static constexpr int kBankSlots = 6; // {48000, 44100} x {quality 0..2}
         static constexpr double kDefaultBeta = 8.5;
+
+        struct KernelSlot {
+            int taps = 48;
+            double cutoff = 0.45;
+            std::vector<float> data;
+        };
 
         int taps = 48;
         double cutoff = 0.45;
         double phase = 0.0;
+        double preparedDstRate = 48000.0;
         std::vector<float> kernel;
+        std::array<KernelSlot, kBankSlots> bank;
+        const float* activeKernel = nullptr;
         std::array<float, kMaxTaps> histL{};
         std::array<float, kMaxTaps> histR{};
         std::array<float, kMaxTaps> dryHistL{};
         std::array<float, kMaxTaps> dryHistR{};
         std::array<float, kMaxTaps> wetHistL{};
         std::array<float, kMaxTaps> wetHistR{};
+        std::array<float, kMaxTaps> auxHistL{};
+        std::array<float, kMaxTaps> auxHistR{};
         bool dryHistValid = false;
         bool wetHistValid = false;
+        bool auxHistValid = false;
 
         PolyphaseResampler();
 
         static int tapsForQuality(int quality) noexcept;
         static double besselI0(double x) noexcept;
         static double computeCutoff(double srcRate, double dstRate) noexcept;
+        static void fillKernel(std::vector<float>& dst, double srcRate, double dstRate,
+                               int clampedTaps, double beta, double& outCutoff) noexcept;
+        void prepareBank(double dstRate) noexcept;
+        bool selectPrebuiltKernel(double srcRate, int quality, bool zeroLatency) noexcept;
         void buildKernel(double srcRate, double dstRate, int numTaps, double beta = kDefaultBeta) noexcept;
+        int groupDelayHostSamples(double srcRate, double dstRate) const noexcept;
         void resetState() noexcept;
         void clearDryHistory() noexcept;
         void clearWetHistory() noexcept;
+        void clearAuxHistory() noexcept;
         float interpolate(const float* src, int idx, float frac) const noexcept;
     };
 
@@ -132,10 +151,14 @@ public:
 
     // ROM, Sample ROM, SoundFont & Virtual QCard file management (supports .bin, .rom, .img, .srom, .sf2, .zip)
     bool loadFirmwareFile(const juce::File& file, bool preserveSram = false,
-                          const std::vector<uint8_t>* initialSram = nullptr);
-    bool loadSampleRomFile(const juce::File& file);
+                          const std::vector<uint8_t>* initialSram = nullptr,
+                          bool persistRemembered = true,
+                          const std::string* expectedSramSha256 = nullptr,
+                          bool* outSramSkippedMismatch = nullptr);
+    bool loadSampleRomFile(const juce::File& file, bool persistRemembered = true, bool rebootIfLoaded = true);
     bool loadQCardFile(const juce::File& file);
-    bool loadSoundFontFile(const juce::File& file);
+    bool loadQCardFile(int slot, const juce::File& file, bool persistRemembered = true, bool rebootIfLoaded = true);
+    bool loadSoundFontFile(const juce::File& file, bool persistRemembered = true, bool rebootIfLoaded = true);
     void unloadSoundFont();
     static bool isSampleRomArchive(const juce::File& file);
     void autoDiscoverRoms();
@@ -273,8 +296,9 @@ private:
 
     static constexpr size_t kNumParams = 9;
     static constexpr size_t kMidiOutFifoCap = 65536;
-    static constexpr size_t kPendingMidiFifoCap = 8192;
+    static constexpr size_t kPendingMidiFifoCap = 65536;
     static constexpr size_t kMaxTrackedNotes = 128;
+    static constexpr size_t kMaxMonoStack = 16;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void parameterChanged(const juce::String& parameterID, float newValue) override;
@@ -295,8 +319,12 @@ private:
     void warmRebootRomLocked(bool prewarmPiano);
     void updateRomStatusTextLocked();
     bool unloadSoundFontLocked(qs61::SoundFontBank* retired = nullptr);
-    void installExternalSampleRomLocked(std::shared_ptr<const std::vector<uint8_t>> sharedBytes);
+    void installExternalSampleRomLocked(std::shared_ptr<const std::vector<uint8_t>> sharedBytes,
+                                        bool rebootIfLoaded = true);
     size_t pickVoiceStealVictimLocked(uint8_t ch0, suite::VoiceStealPriority mode) const noexcept;
+    void emitNoteOnLocked(const ActiveNote& note);
+    void emitNoteOffLocked(uint8_t ch0, int rawNote, int relVel, const suite::RtSettings& rt);
+    const ActiveNote* pickMonoWinnerLocked(uint8_t ch0, int notePriority) const noexcept;
     void handleUiKeyStateLocked(int rawNote, int velocityOrNeg, const suite::RtSettings& rt);
     void drainUiCommandsLocked(const suite::RtSettings& rt);
     void queuePendingMidi(const juce::MidiBuffer& midiMessages) noexcept;
@@ -309,20 +337,24 @@ private:
     void renderWithHostClockLocked(float* mainL, float* mainR,
                                    float* dryL, float* dryR,
                                    float* wetL, float* wetR,
+                                   float* auxL, float* auxR,
                                    int startSample, int numFrames,
                                    const suite::RtSettings& rt, double clocksPerSample);
     void renderResampledChunkLocked(float* mL, float* mR,
                                     float* dL, float* dR,
                                     float* wL, float* wR,
+                                    float* aL, float* aR,
                                     int numFrames, double step,
                                     const suite::RtSettings& rt);
     void renderSubBlockLocked(float* mainL, float* mainR,
                               float* dryL, float* dryR,
                               float* wetL, float* wetR,
+                              float* auxL, float* auxR,
                               int startSample, int numFrames,
                               const suite::RtSettings& rt);
     void applyAuxMasterGain(float* dryL, float* dryR, float* wetL, float* wetR,
-                            int numSamples, float masterVolumeDb) noexcept;
+                            float* auxL, float* auxR,
+                            int numSamples, float masterVolumeDb, int alignDelaySamples) noexcept;
     void emitOutgoingMidi(juce::MidiBuffer& midiMessages);
     void publishUiSnapshotLocked();
     void refreshProgramNameCache(const std::array<std::array<std::string, 128>, 5>& names, bool hasRom);
@@ -332,11 +364,14 @@ private:
     juce::MemoryBlock capturePatchStateBlock(bool tryLock = false);
     void applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked = false);
     suite::RtSettings copyRtSettings() const;
+    int computeTotalLatencySamples(const suite::RtSettings& rt) const noexcept;
     void updateLatencyOnMessageThread();
+    void postLatencyUpdateFromAudioThread() noexcept;
     static bool extractRomBytes(const juce::File& file, std::vector<uint8_t>& out, size_t minSize,
                                 juce::String& outName, size_t maxSize = std::numeric_limits<size_t>::max());
     void saveRememberedPaths(bool clearSf2 = false);
-    void loadRememberedPaths(juce::File& outFw, juce::File& outSrom, juce::File& outQcard, juce::File& outSf2) const;
+    void loadRememberedPaths(juce::File& outFw, juce::File& outSrom,
+                             juce::File& outQcardA, juce::File& outQcardB, juce::File& outSf2) const;
 
     mutable std::mutex boardMutex_;
     qs61::Qs61Board board_;
@@ -346,8 +381,8 @@ private:
     std::string romFileName_;
     std::string sromFilePath_;
     std::string sromFileName_;
-    std::string qcardFilePath_;
-    std::string qcardFileName_;
+    std::array<std::string, 2> qcardFilePath_;
+    std::array<std::string, 2> qcardFileName_;
     std::string sf2FilePath_;
     std::string sf2FileName_;
     std::string romSha256_;
@@ -357,6 +392,9 @@ private:
     bool sromEndiannessVerified_ = false;
 
     double hostSampleRate_ = 48000.0;
+    std::atomic<double> cachedHostRate_{ 48000.0 };
+    std::atomic<double> cachedNativeRate_{ 48000.0 };
+    std::atomic<int> activeResampLatency_{ 0 };
     bool wasResampBypassed_ = true;
     bool wasPostFxEnabled_ = false;
     PolyphaseResampler resamp_;
@@ -366,17 +404,25 @@ private:
     std::vector<float> dry48R_;
     std::vector<float> wet48L_;
     std::vector<float> wet48R_;
+    std::vector<float> aux48L_;
+    std::vector<float> aux48R_;
     std::vector<float> monoScratchR_;
     uint32_t ditherRng_ = 0x12345678u;
     double driftPhase_ = 0.0;
     float auxMasterGainSmooth_ = 1.0f;
     float auxGainSmoothCoeff_ = 0.995f;
+    std::array<std::array<float, suite::SafetyLimiter::kLookaheadSamples>, 6> auxDelayRing_{};
+    int auxDelayIdx_ = 0;
+    int lastAuxAlignDelay_ = 0;
+    uint8_t lastAuxBusMask_ = 0u;
 
     // Audio-thread fixed-capacity timed actions (zero heap allocs!)
     std::array<TimedButton, 32> timedButtons_{};
     std::array<TimedNoteOff, 64> timedNoteOffs_{};
     std::array<ActiveNote, kMaxTrackedNotes> activeNotes_{};
     size_t activeNoteCount_ = 0;
+    std::array<std::array<ActiveNote, kMaxMonoStack>, 16> monoStack_{};
+    std::array<uint8_t, 16> monoStackLen_{};
     uint64_t noteSeq_ = 0;
     std::array<std::array<int8_t, 128>, 16> heldMappedNote_{};
     std::array<int8_t, 128> uiHeldMappedNote_{};

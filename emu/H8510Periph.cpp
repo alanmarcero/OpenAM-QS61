@@ -3,6 +3,16 @@
 
 namespace qs61 {
 
+namespace {
+// H8/500 status flags can only be cleared to 0 after software reads them as 1.
+uint8_t clearReadGatedFlags(uint8_t reg, uint8_t& readFlags, uint8_t val, uint8_t flagMask) noexcept {
+    const uint8_t clearable = static_cast<uint8_t>(readFlags & flagMask);
+    const uint8_t kept = static_cast<uint8_t>(reg & (val | static_cast<uint8_t>(~clearable)) & flagMask);
+    readFlags = static_cast<uint8_t>(readFlags & kept);
+    return kept;
+}
+} // namespace
+
 // ---- H8500Frt ----
 
 H8500Frt::H8500Frt(H8510Intc& intc, int irqBase)
@@ -18,6 +28,7 @@ void H8500Frt::reset() {
     ocrb = 0xFFFF;
     icr = 0;
     subCycles_ = 0;
+    readFlags_ = 0;
     syncIrqs();
 }
 
@@ -83,7 +94,9 @@ void H8500Frt::step(int cycles) {
 uint8_t H8500Frt::read8(int off) const {
     switch (off) {
         case 0: return tcr;
-        case 1: return tsr;
+        case 1:
+            readFlags_ |= static_cast<uint8_t>(tsr & 0xF0u);
+            return tsr;
         case 2: return static_cast<uint8_t>((tcnt >> 8) & 0xFF);
         case 3: return static_cast<uint8_t>(tcnt & 0xFF);
         case 4: return static_cast<uint8_t>((ocra >> 8) & 0xFF);
@@ -102,10 +115,12 @@ void H8500Frt::write8(int off, uint8_t val) {
             tcr = val;
             syncIrqs();
             break;
-        case 1:
-            tsr = static_cast<uint8_t>((tsr & (val & 0xF0)) | (val & 0x0F));
+        case 1: {
+            const uint8_t kept = clearReadGatedFlags(tsr, readFlags_, val, 0xF0u);
+            tsr = static_cast<uint8_t>(kept | (val & 0x0Fu));
             syncIrqs();
             break;
+        }
         case 2: tcnt = static_cast<uint16_t>((static_cast<uint16_t>(val) << 8) | (tcnt & 0xFF)); break;
         case 3: tcnt = static_cast<uint16_t>((tcnt & 0xFF00) | val); break;
         case 4: ocra = static_cast<uint16_t>((static_cast<uint16_t>(val) << 8) | (ocra & 0xFF)); break;
@@ -140,6 +155,7 @@ void H8500Timer8::reset() {
     tcorb = 0xFF;
     tcnt = 0;
     subCycles_ = 0;
+    readFlags_ = 0;
     syncIrqs();
 }
 
@@ -188,7 +204,9 @@ void H8500Timer8::step(int cycles) {
 uint8_t H8500Timer8::read8(int off) const {
     switch (off) {
         case 0: return tcr;
-        case 1: return tcsr;
+        case 1:
+            readFlags_ |= static_cast<uint8_t>(tcsr & 0xE0u);
+            return tcsr;
         case 2: return tcora;
         case 3: return tcorb;
         case 4: return tcnt;
@@ -199,7 +217,12 @@ uint8_t H8500Timer8::read8(int off) const {
 void H8500Timer8::write8(int off, uint8_t val) {
     switch (off) {
         case 0: tcr = val; syncIrqs(); break;
-        case 1: tcsr = static_cast<uint8_t>((tcsr & (val & 0xE0)) | (val & 0x1F)); syncIrqs(); break;
+        case 1: {
+            const uint8_t kept = clearReadGatedFlags(tcsr, readFlags_, val, 0xE0u);
+            tcsr = static_cast<uint8_t>(kept | (val & 0x1Fu));
+            syncIrqs();
+            break;
+        }
         case 2: tcora = val; break;
         case 3: tcorb = val; break;
         case 4: tcnt = val; break;
@@ -241,6 +264,7 @@ void H8500Sci::reset() {
     rxCycles_ = 0;
     txPending_ = false;
     tdrLoaded_ = false;
+    readFlags_ = 0;
     syncIrqs();
 }
 
@@ -278,6 +302,7 @@ int H8500Sci::effectiveByteCycles() const {
 void H8500Sci::startTx(uint8_t byte) {
     if (onTx_) onTx_(channel_, byte);
     ssr &= static_cast<uint8_t>(~0x84u);
+    readFlags_ &= static_cast<uint8_t>(~0x80u);
     txPending_ = true;
     txCycles_ = effectiveByteCycles();
     syncIrqs();
@@ -312,7 +337,9 @@ uint8_t H8500Sci::read8(int off) const {
         case 1: return brr;
         case 2: return scr;
         case 3: return tdr;
-        case 4: return ssr;
+        case 4:
+            readFlags_ |= static_cast<uint8_t>(ssr & 0xF8u);
+            return ssr;
         case 5: return rdr;
         default: return 0xFF;
     }
@@ -344,16 +371,18 @@ void H8500Sci::write8(int off, uint8_t val) {
             tdrLoaded_ = true;
             return;
         case 4: {
-            const uint8_t keepMask = static_cast<uint8_t>(val | 0x07u);
-            if ((val & 0x80u) == 0u && (scr & 0x20u) != 0u && !txPending_ && tdrLoaded_) {
-                ssr = static_cast<uint8_t>(ssr & keepMask);
+            const bool tdreClearable = (readFlags_ & 0x80u) != 0u;
+            const uint8_t keptErr = clearReadGatedFlags(ssr, readFlags_, val, 0x78u);
+            if ((val & 0x80u) == 0u && tdreClearable && (scr & 0x20u) != 0u && !txPending_ && tdrLoaded_) {
+                ssr = static_cast<uint8_t>(keptErr | (ssr & 0x07u));
+                readFlags_ &= static_cast<uint8_t>(~0x80u);
                 tdrLoaded_ = false;
                 startTx(tdr);
                 return;
             }
             // Preserve TDRE when no new TDR byte is queued (or TE=0) so a delayed TDRE
             // clear after txPending_ expires neither double-TXs nor stalls future TXI IRQs.
-            ssr = static_cast<uint8_t>(ssr & (keepMask | 0x80u));
+            ssr = static_cast<uint8_t>((ssr & 0x80u) | keptErr | (ssr & 0x07u));
             syncIrqs();
             return;
         }
@@ -385,6 +414,7 @@ void H8500Adc::reset() {
     adcr = 0x7F;
     addr_.fill(0);
     convCycles_ = 0;
+    readFlags_ = 0;
     intc_.clearInternal(60);
 }
 
@@ -422,7 +452,10 @@ uint8_t H8500Adc::read8(int off) const {
         const uint16_t w = addr_[off >> 1];
         return (off & 1) == 0 ? static_cast<uint8_t>((w >> 8) & 0xFF) : static_cast<uint8_t>(w & 0xFF);
     }
-    if (off == 8) return adcsr;
+    if (off == 8) {
+        readFlags_ |= static_cast<uint8_t>(adcsr & 0x80u);
+        return adcsr;
+    }
     if (off == 9) return adcr;
     return 0xFF;
 }
@@ -430,7 +463,7 @@ uint8_t H8500Adc::read8(int off) const {
 void H8500Adc::write8(int off, uint8_t val) {
     if (off == 8) {
         const bool wasRunning = (adcsr & 0x20) != 0;
-        const uint8_t newAdf = static_cast<uint8_t>((adcsr & val) & 0x80);
+        const uint8_t newAdf = clearReadGatedFlags(adcsr, readFlags_, val, 0x80u);
         adcsr = static_cast<uint8_t>(newAdf | (val & 0x7F));
         if ((adcsr & 0x20) && !wasRunning) {
             convCycles_ = 134;
