@@ -15,7 +15,8 @@ struct Qs61LcdGlassState {
     bool isMix = false;
     bool isEdit = false;
     bool isMidi = false;
-    bool isEdited = false;
+    bool isFxClip = false; // Line 0 col 11 '!' (0x21): FX ASIC clip indicator (0x007E68..0x007EA4)
+    bool isEdited = false; // Kept false for caller compatibility; col 11 '!' is FX clip, not edit state
     std::array<int, 4> controllerBars{}; // 0..8 for A, B, C, D
     bool hasCustomCols = false;
     uint32_t channelMask = 0;
@@ -80,7 +81,9 @@ inline Qs61LcdGlassState decodeQs61LcdGlass(
     g.isProg = (b1 & 0x04) != 0;
     g.isEdit = (b1 & 0x02) != 0;
     g.isMidi = (b4 & 0x01) != 0;
-    g.isEdited = (rawLine0[11] == 0x21); // '!'
+    // Firmware 0x007E68..0x007EA4 writes '!' (0x21) at line 0 col 11 for FX ASIC clip
+    // (0xFFBB & 0x06 or 0xFFB4/0xFFB5 == 0xFF), not an edited-patch annunciator.
+    g.isFxClip = (rawLine0[11] == 0x21);
 
     // Exact 0x007F00 tens digit mapping
     uint8_t exactTens = 0;

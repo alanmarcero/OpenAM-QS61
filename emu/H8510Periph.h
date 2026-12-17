@@ -2,8 +2,10 @@
 
 #include "H8510Intc.h"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace qs61 {
 
@@ -81,7 +83,7 @@ private:
 /** H8/510 Serial Communication Interface (SCI0 = MIDI, SCI1 = Host Serial) */
 class H8500Sci {
 public:
-    static constexpr int kRxBufSize = 4096;
+    static constexpr int kRxBufSize = 65536;
 
     uint8_t smr = 0;
     uint8_t brr = 0xFF;
@@ -96,21 +98,26 @@ public:
     void receiveByte(uint8_t byte);
     void receiveBytes(const uint8_t* data, size_t len);
     void step(int cycles);
-    bool hasPendingWork() const noexcept { return txPending_ || (rxCount_ > 0 && (scr & 0x10) != 0); }
+    bool hasPendingWork() const noexcept {
+        return txPending_ || rxCycles_ > 0 || (rxCount_ > 0 && (scr & 0x10) != 0);
+    }
     uint8_t read8(int off) const;
     void write8(int off, uint8_t val);
 
 private:
     int byteCycles() const;
+    int effectiveByteCycles() const;
+    void startTx(uint8_t byte);
     void syncIrqs();
 
-    std::array<uint8_t, kRxBufSize> rxBuf_{};
+    std::vector<uint8_t> rxBuf_;
     int rxHead_ = 0;
     int rxTail_ = 0;
     int rxCount_ = 0;
     int txCycles_ = 0;
     int rxCycles_ = 0;
     bool txPending_ = false;
+    bool tdrLoaded_ = false;
     int channel_ = 0;
     int irqBase_ = 52;
     H8510Intc& intc_;

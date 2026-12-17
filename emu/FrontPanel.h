@@ -148,9 +148,11 @@ public:
                 return static_cast<uint8_t>(sustainBit | 0x40u | (port4Out & 0x3Fu));
             }
             case 5: {
+                // Firmware 0x000C36..0x000C73 reads ~P5DR & 0x33 (active-LOW PCMCIA CD1#/CD2#):
+                // Card A = bits 5:4 (0x30), Card B = bits 1:0 (0x03).
                 uint8_t val = 0xFFu;
-                if (cardAPresent) val &= static_cast<uint8_t>(~0x01u);
-                if (cardBPresent) val &= static_cast<uint8_t>(~0x02u);
+                if (cardAPresent) val &= static_cast<uint8_t>(~0x30u);
+                if (cardBPresent) val &= static_cast<uint8_t>(~0x03u);
                 return val;
             }
             case 6: return port6Out;
@@ -170,33 +172,93 @@ public:
 
     int readAdc(int channel) const {
         const int mux = (port6Out >> 6) & 3;
-        auto to10 = [](float x) -> int {
-            return std::clamp(static_cast<int>(std::lround(x * 1023.0f)), 0, 1023);
-        };
         if (channel == 0) {
             switch (mux) {
-                case 0: return to10(sliderC);
-                case 1: return to10(sliderA);
-                case 2: return to10(sliderB);
-                case 3: return to10(sliderD);
+                case 0: return unitToAdc10(sliderC);
+                case 1: return unitToAdc10(sliderA);
+                case 2: return unitToAdc10(sliderB);
+                case 3: return unitToAdc10(sliderD);
                 default: return 0;
             }
         }
         if (channel == 1) {
             switch (mux) {
-                case 0: return to10(pitchWheel);
-                case 2: return to10(modWheel);
-                case 3: return to10(pedal1);
+                case 0: return pitchWheelToAdc10(pitchWheel);
+                case 2: return modWheelToAdc10(modWheel);
+                case 3: return aftertouchToAdc10(aftertouch);
                 default: return 0;
             }
         }
         if (channel == 3) {
-            return to10(aftertouch);
+            return pedal1ToAdc10(pedal1);
         }
         return 0;
     }
 
 private:
+    static float clampUnit(float value, float fallback = 0.0f) {
+        if (!std::isfinite(value)) return fallback;
+        return std::clamp(value, 0.0f, 1.0f);
+    }
+
+    static int unitToAdc10(float value) {
+        return static_cast<int>(std::lround(clampUnit(value) * 1023.0f));
+    }
+
+    // Center each 8-bit high-byte bucket so firmware's 1/4*x + 3/4*y integer IIR settles without truncation drift.
+    static int hiByteToAdc10(int hiByte) {
+        return (hiByte << 2) | 2;
+    }
+
+    static int pitchWheelToAdc10(float value) {
+        // Firmware 0x0007D9..0x00081B: center 512 (@0x00AC), +/-10 deadzone, +/-64 active (+/-74 total).
+        constexpr int kCenter = 512;
+        constexpr int kDeadzone = 10;
+        constexpr int kActiveThrow = 64;
+        const float clamped = clampUnit(value, 0.5f);
+        const int steps = static_cast<int>(std::lround((clamped - 0.5f) * static_cast<float>(kActiveThrow * 2)));
+        if (steps == 0) return kCenter;
+        if (steps > 0) return kCenter + kDeadzone + steps;
+        return kCenter - kDeadzone + steps;
+    }
+
+    static int modWheelToAdc10(float value) {
+        // Firmware 0x0008B3..0x0008FA: 3/8*x + 5/8*y IIR truncates 1 count when rising, 20 deadzone, 192 active.
+        constexpr int kDeadzoneComp = 21; // 20 deadzone + 1 IIR bias so 1.0f reaches 212 -> 127 rising.
+        constexpr int kActiveThrow = 192;
+        const float clamped = clampUnit(value);
+        if (clamped <= 0.0f) return 0;
+        return kDeadzoneComp + static_cast<int>(std::lround(clamped * static_cast<float>(kActiveThrow)));
+    }
+
+    static int aftertouchToAdc10(float value) {
+        // Firmware 0x00AD10..0x00ADBE: active-LOW LUT 0x090DDC (0..11 -> 127, 12..43 -> (43-hb)*4, 43..255 -> 0).
+        constexpr int kRestHiByte = 56; // Safely inside >=43 deadzone for crisp release without sluggish attack.
+        const int target = static_cast<int>(std::lround(clampUnit(value) * 127.0f));
+        if (target <= 0) return hiByteToAdc10(kRestHiByte);
+        if (target >= 127) return 0;
+        return hiByteToAdc10(43 - (target + 2) / 4);
+    }
+
+    static int pedal1ToAdc10(float value) {
+        // Inverse of firmware 0x090984[0xFF - hb] (deadzone 0..88, curved ramp 89..166, 127 at >=167).
+        // Rest returns 0 so cold-boot IIR (seeded to 0xE000 at 0x0004EE) settles below 88 and emits no CC 7 mute.
+        static constexpr std::array<uint8_t, 128> kTargetToHiByte = {{
+              0,  89,  90,  91,  92,  93,  94,  95,  96,  97,  98,  99, 100, 101, 101, 102,
+            103, 104, 104, 105, 106, 106, 107, 108, 108, 109, 110, 110, 111, 112, 112, 113,
+            114, 114, 115, 116, 116, 117, 118, 118, 119, 119, 120, 121, 121, 122, 123, 123,
+            124, 125, 126, 126, 127, 128, 128, 129, 130, 130, 131, 132, 132, 133, 134, 134,
+            135, 136, 137, 138, 138, 139, 140, 140, 141, 142, 142, 143, 144, 144, 145, 146,
+            146, 147, 147, 148, 148, 149, 149, 150, 150, 151, 151, 152, 152, 153, 153, 154,
+            154, 155, 155, 156, 156, 157, 157, 157, 158, 158, 158, 159, 159, 159, 160, 160,
+            160, 161, 161, 161, 162, 162, 162, 163, 163, 164, 164, 165, 165, 166, 166, 255
+        }};
+        const int target = static_cast<int>(std::lround(clampUnit(value) * 127.0f));
+        if (target <= 0) return 0;
+        if (target >= 127) return 1023;
+        return hiByteToAdc10(static_cast<int>(kTargetToHiByte[static_cast<std::size_t>(target)]));
+    }
+
     std::array<uint8_t, 6> buttonCols_{};
 };
 

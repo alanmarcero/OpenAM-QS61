@@ -57,6 +57,9 @@ public:
     void setFastMemory(const uint8_t* rom512k, uint8_t* sram128k) noexcept { fastRom_ = rom512k; fastSram_ = sram128k; }
     void reset();
     uint32_t pc24() const { return ((static_cast<uint32_t>(cp) << 16) | pc) & 0xFFFFFFu; }
+    static constexpr uint32_t nextAddrInPage(uint32_t addr) noexcept {
+        return (addr & 0xFF0000u) | ((addr + 1u) & 0xFFFFu);
+    }
     CpuSnapshot snapshot() const;
     int step();
 
@@ -88,6 +91,10 @@ private:
     }
     inline uint16_t read16Fast(uint32_t addr) {
         addr &= 0xFFFFFFu;
+        if ((addr & 0xFFFFu) == 0xFFFFu) {
+            return static_cast<uint16_t>((static_cast<uint16_t>(read8Fast(addr)) << 8)
+                                         | read8Fast(nextAddrInPage(addr)));
+        }
         if (fastRom_) {
             if (addr < 0x00FE7Fu || (addr >= 0x010000u && addr < 0x0FFFFFu)) {
                 return static_cast<uint16_t>((static_cast<uint16_t>(fastRom_[addr & 0x7FFFFu]) << 8)
@@ -102,6 +109,11 @@ private:
     }
     inline void write16Fast(uint32_t addr, uint16_t val) {
         addr &= 0xFFFFFFu;
+        if ((addr & 0xFFFFu) == 0xFFFFu) {
+            write8Fast(addr, static_cast<uint8_t>((val >> 8) & 0xFFu));
+            write8Fast(nextAddrInPage(addr), static_cast<uint8_t>(val & 0xFFu));
+            return;
+        }
         if (fastSram_ && addr >= 0x100000u && addr < 0x11FFFFu) {
             const uint32_t off = addr - 0x100000u;
             fastSram_[off] = static_cast<uint8_t>(val >> 8);

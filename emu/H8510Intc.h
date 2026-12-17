@@ -123,9 +123,18 @@ public:
                 return;
             }
         }
-        if (vector >= 0 && vector < 32) pendingLo_ &= ~(1u << vector);
-        else if (vector >= 32 && vector < kMaxVectors) pendingHi_ &= ~(1u << (vector - 32));
-        recompute();
+        // Internal peripheral IRQs (vectors 40..60) are level-asserted on H8/510 and stay
+        // pending until the owning peripheral clears its flag or IE bit via clearInternal().
+        // WDT (vector 33) has no peripheral model yet, so clear it on acknowledge.
+        if (vector >= 0 && vector < 32) {
+            pendingLo_ &= ~(1u << vector);
+            recompute();
+            return;
+        }
+        if (vector == 33) {
+            pendingHi_ &= ~(1u << (vector - 32));
+            recompute();
+        }
     }
 
     uint8_t readIpr(int idx) const { return ipr_[idx & 3]; }

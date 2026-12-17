@@ -81,6 +81,8 @@ public:
     void loadSampleRom(const uint8_t* bytes, size_t len, bool littleEndian = false);
     void unloadSampleRom();
     void reset(bool preserveSram = false);
+    void resetForBoot(bool preserveSram, double bootMs);
+    void runBootWithNeutralPanel(double ms);
 
     // MemoryBus
     uint8_t read8(uint32_t addr) override;
@@ -99,12 +101,13 @@ public:
 
     void setTurboMidi(bool enabled) noexcept { periph.sci0.turboMidi = enabled; }
     void setClockScale(double pct) noexcept { clockScale_ = (pct < 25.0) ? 0.25 : ((pct > 200.0) ? 2.0 : pct * 0.01); }
+    double nativeSampleRateHz() const;
 
-    // Live edit-buffer state snapshot (SRAM + panel + LCD) for lossless DAW project recall
+    // Live edit-buffer state snapshot (SRAM + panel + LCD) for crash-safe DAW project recall
     void saveLiveEditState(std::vector<uint8_t>& out) const;
     bool loadLiveEditState(const uint8_t* data, size_t len);
 
-    // Alesis QS6.1 Program Edit SysEx dump / import (F0 00 00 0E 0E ... F7)
+    // Alesis QS6.1 User Program SysEx dump / import (F0 00 00 0E 0E 00 <prog> <400B> F7)
     void buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out) const;
     bool importSysexBytes(const uint8_t* data, size_t len);
 
@@ -120,9 +123,11 @@ public:
     Qs61BoardSnapshot snapshot(bool includeDisasm = false);
 
 private:
+    void stepCpuForAudioFrame(double cyclesPerFrame);
     void updateLcdHintIfChanged();
 
     double cycleRemainder_ = 0.0;
+    double fxFrameCycleBudget_ = 0.0;
     double clockScale_ = 1.0;
     uint64_t lastLcdHintWriteCount_ = UINT64_MAX;
 };

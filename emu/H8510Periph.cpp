@@ -18,6 +18,7 @@ void H8500Frt::reset() {
     ocrb = 0xFFFF;
     icr = 0;
     subCycles_ = 0;
+    syncIrqs();
 }
 
 int H8500Frt::divider() const {
@@ -139,6 +140,7 @@ void H8500Timer8::reset() {
     tcorb = 0xFF;
     tcnt = 0;
     subCycles_ = 0;
+    syncIrqs();
 }
 
 int H8500Timer8::divider() const {
@@ -167,15 +169,18 @@ void H8500Timer8::step(int cycles) {
             tcsr |= 0x20;
             if (tcr & 0x20) intc_.raiseInternal(50);
         }
-        if (tcnt == tcora) {
+        const bool matchA = (tcnt == tcora);
+        const bool matchB = (tcnt == tcorb);
+        if (matchA) {
             tcsr |= 0x40;
             if (tcr & 0x40) intc_.raiseInternal(48);
-            if (cclr == 1) tcnt = 0;
         }
-        if (tcnt == tcorb) {
+        if (matchB) {
             tcsr |= 0x80;
             if (tcr & 0x80) intc_.raiseInternal(49);
-            if (cclr == 2) tcnt = 0;
+        }
+        if ((matchA && cclr == 1) || (matchB && cclr == 2)) {
+            tcnt = 0;
         }
     }
 }
@@ -214,7 +219,11 @@ void H8500Timer8::syncIrqs() {
 // ---- H8500Sci ----
 
 H8500Sci::H8500Sci(int channel, H8510Intc& intc, int irqBase, std::function<void(int, uint8_t)> onTx)
-    : channel_(channel), irqBase_(irqBase), intc_(intc), onTx_(std::move(onTx)) {
+    : rxBuf_(static_cast<size_t>(kRxBufSize), 0),
+      channel_(channel),
+      irqBase_(irqBase),
+      intc_(intc),
+      onTx_(std::move(onTx)) {
     reset();
 }
 
@@ -231,11 +240,17 @@ void H8500Sci::reset() {
     txCycles_ = 0;
     rxCycles_ = 0;
     txPending_ = false;
+    tdrLoaded_ = false;
+    syncIrqs();
 }
 
 void H8500Sci::receiveByte(uint8_t byte) {
-    if (rxCount_ >= kRxBufSize) return;
-    rxBuf_[rxTail_] = byte;
+    if (rxCount_ >= kRxBufSize) {
+        ssr |= 0x20u; // ORER (overrun error)
+        syncIrqs();
+        return;
+    }
+    rxBuf_[static_cast<size_t>(rxTail_)] = byte;
     rxTail_ = (rxTail_ + 1) & (kRxBufSize - 1);
     ++rxCount_;
 }
@@ -252,28 +267,42 @@ int H8500Sci::byteCycles() const {
     return bitCycles * 10;
 }
 
+int H8500Sci::effectiveByteCycles() const {
+    constexpr int kMidiByteCycles = 3200; // 31,250 bps (10 bits/byte) @ 10 MHz phi
+    constexpr int kTurboByteCycles = 320; // ~10x MIDI (312.5 kbps) to keep firmware's 1024 B ring clear
+    const int normal = std::min(byteCycles(), kMidiByteCycles);
+    if (!turboMidi) return normal;
+    return std::max(kTurboByteCycles, normal / 10);
+}
+
+void H8500Sci::startTx(uint8_t byte) {
+    if (onTx_) onTx_(channel_, byte);
+    ssr &= static_cast<uint8_t>(~0x84u);
+    txPending_ = true;
+    txCycles_ = effectiveByteCycles();
+    syncIrqs();
+}
+
 void H8500Sci::step(int cycles) {
     if (txPending_) {
         txCycles_ -= cycles;
         if (txCycles_ <= 0) {
             txPending_ = false;
-            ssr |= 0x84; // TDRE | TEND
+            ssr |= 0x84u; // TDRE | TEND
             syncIrqs();
         }
     }
 
-    if (rxCount_ > 0 && (scr & 0x10)) {
-        if (rxCycles_ > 0) {
-            rxCycles_ -= cycles;
-        }
-        if (rxCycles_ <= 0 && (ssr & 0x40) == 0) {
-            rdr = rxBuf_[rxHead_];
-            rxHead_ = (rxHead_ + 1) & (kRxBufSize - 1);
-            --rxCount_;
-            ssr |= 0x40; // RDRF
-            rxCycles_ = turboMidi ? 240 : std::min(byteCycles(), 3200);
-            syncIrqs();
-        }
+    if (rxCycles_ > 0) {
+        rxCycles_ = std::max(0, rxCycles_ - cycles);
+    }
+    if (rxCount_ > 0 && (scr & 0x10u) != 0u && rxCycles_ <= 0 && (ssr & 0x40u) == 0u) {
+        rdr = rxBuf_[static_cast<size_t>(rxHead_)];
+        rxHead_ = (rxHead_ + 1) & (kRxBufSize - 1);
+        --rxCount_;
+        ssr |= 0x40u; // RDRF
+        rxCycles_ = effectiveByteCycles();
+        syncIrqs();
     }
 }
 
@@ -295,32 +324,39 @@ void H8500Sci::write8(int off, uint8_t val) {
         case 1: brr = val; break;
         case 2:
             scr = val;
-            if ((val & 0x20) == 0) {
-                ssr |= 0x84;
+            if ((val & 0x20u) == 0u) {
+                ssr |= 0x84u;
                 txPending_ = false;
+                tdrLoaded_ = false;
+            }
+            if ((val & 0x10u) == 0u) {
+                rxCycles_ = 0;
             }
             syncIrqs();
-            break;
+            return;
         case 3:
             tdr = val;
-            if (scr & 0x20) {
-                if (onTx_) onTx_(channel_, val);
-                ssr &= static_cast<uint8_t>(~0x84);
-                txPending_ = true;
-                txCycles_ = turboMidi ? 240 : std::min(byteCycles(), 3200);
-                syncIrqs();
+            if ((scr & 0x20u) != 0u) {
+                tdrLoaded_ = false;
+                startTx(val);
+                return;
             }
-            break;
-        case 4:
-            ssr = static_cast<uint8_t>(ssr & (val | 0x07));
-            if ((val & 0x80) == 0 && (scr & 0x20) && !txPending_) {
-                if (onTx_) onTx_(channel_, tdr);
-                ssr &= static_cast<uint8_t>(~0x84);
-                txPending_ = true;
-                txCycles_ = turboMidi ? 240 : std::min(byteCycles(), 3200);
+            tdrLoaded_ = true;
+            return;
+        case 4: {
+            const uint8_t keepMask = static_cast<uint8_t>(val | 0x07u);
+            if ((val & 0x80u) == 0u && (scr & 0x20u) != 0u && !txPending_ && tdrLoaded_) {
+                ssr = static_cast<uint8_t>(ssr & keepMask);
+                tdrLoaded_ = false;
+                startTx(tdr);
+                return;
             }
+            // Preserve TDRE when no new TDR byte is queued (or TE=0) so a delayed TDRE
+            // clear after txPending_ expires neither double-TXs nor stalls future TXI IRQs.
+            ssr = static_cast<uint8_t>(ssr & (keepMask | 0x80u));
             syncIrqs();
-            break;
+            return;
+        }
         default: break;
     }
 }
@@ -349,6 +385,7 @@ void H8500Adc::reset() {
     adcr = 0x7F;
     addr_.fill(0);
     convCycles_ = 0;
+    intc_.clearInternal(60);
 }
 
 void H8500Adc::step(int cycles) {
@@ -398,9 +435,11 @@ void H8500Adc::write8(int off, uint8_t val) {
         if ((adcsr & 0x20) && !wasRunning) {
             convCycles_ = 134;
         }
-        if ((adcsr & 0xC0) != 0xC0) {
-            intc_.clearInternal(60);
+        if ((adcsr & 0xC0u) == 0xC0u) {
+            intc_.raiseInternal(60);
+            return;
         }
+        intc_.clearInternal(60);
     } else if (off == 9) {
         adcr = val;
     }

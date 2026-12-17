@@ -5,6 +5,46 @@
 
 namespace qs61 {
 
+namespace {
+
+constexpr double kSampleRate44k1 = 44100.0;
+constexpr double kWarmBootMs = 600.0;
+constexpr size_t kClockModeSramOff = 0x47CBu;
+
+constexpr uint8_t kLiveEditVersion = 1u;
+constexpr size_t kLiveEditHeaderSize = 8u;
+constexpr size_t kLcdDdramSize = 128u;
+constexpr size_t kLcdCgramSize = 64u;
+constexpr size_t kLiveEditFloatCount = 6u;
+constexpr size_t kLiveEditMinSize = kLiveEditHeaderSize + Qs61Board::kSramSize
+    + kLcdDdramSize + kLcdCgramSize + sizeof(float) * kLiveEditFloatCount;
+
+// Firmware 0x00D9F2/0x00DA51 (receive) & 0x00E3BC (dump): opcode 0x00 = User Program Dump,
+// 350 raw bytes (leading 0x00 + 349-byte 0x015D body) stored at CPU 0x110000 (sram[0x10000]).
+constexpr size_t kUserProgBase = 0x10000u;
+constexpr size_t kUserProgStride = 349u;
+constexpr size_t kUserProgWireRaw = 350u;
+constexpr size_t kUserProgWireBlocks = 50u;
+constexpr size_t kUserProgSysexLen = 408u;
+
+bool isUserProgramDump(const uint8_t* data, size_t len) noexcept {
+    return len >= kUserProgSysexLen
+        && data[1] == 0x00u && data[2] == 0x00u
+        && data[3] == 0x0Eu && data[4] == 0x0Eu
+        && data[5] == 0x00u && data[kUserProgSysexLen - 1u] == 0xF7u;
+}
+
+void applyLiveEditFloats(Qs61Panel& panel, AlesisFxAsic& fxAsic, const float (&pf)[kLiveEditFloatCount]) noexcept {
+    panel.masterVolume = pf[0];
+    panel.sliderA = pf[1];
+    panel.sliderB = pf[2];
+    panel.sliderC = pf[3];
+    panel.sliderD = pf[4];
+    fxAsic.fxWetScale = pf[5];
+}
+
+} // namespace
+
 Qs61Board::Qs61Board()
     : rom(kRomSize, 0xFF),
       sram(kSramSize, 0),
@@ -89,10 +129,42 @@ void Qs61Board::reset(bool preserveSram) {
     unknownIoReads.clear();
     unknownIoWrites.clear();
     cycleRemainder_ = 0.0;
+    fxFrameCycleBudget_ = 0.0;
     lastLcdHintWriteCount_ = UINT64_MAX;
     if (romLoaded) {
         cpu.reset();
     }
+}
+
+void Qs61Board::runBootWithNeutralPanel(double ms) {
+    if (!romLoaded || !std::isfinite(ms) || ms <= 0.0) return;
+    const bool savedSustain = panel.sustainPedal;
+    const float savedPitch = panel.pitchWheel;
+    const float savedMod = panel.modWheel;
+    const float savedAftertouch = panel.aftertouch;
+    const float savedPedal1 = panel.pedal1;
+    const double savedClockScale = clockScale_;
+
+    panel.sustainPedal = false;
+    panel.pitchWheel = 0.5f;
+    panel.modWheel = 0.0f;
+    panel.aftertouch = 0.0f;
+    panel.pedal1 = 0.0f;
+    clockScale_ = 1.0;
+
+    runMs(ms);
+
+    panel.sustainPedal = savedSustain;
+    panel.pitchWheel = savedPitch;
+    panel.modWheel = savedMod;
+    panel.aftertouch = savedAftertouch;
+    panel.pedal1 = savedPedal1;
+    clockScale_ = savedClockScale;
+}
+
+void Qs61Board::resetForBoot(bool preserveSram, double bootMs) {
+    reset(preserveSram);
+    runBootWithNeutralPanel(bootMs);
 }
 
 uint8_t Qs61Board::read8(uint32_t addr) {
@@ -146,7 +218,7 @@ uint16_t Qs61Board::read16(uint32_t addr) {
         return keyscan.read16();
     }
     const uint16_t hi = read8(addr);
-    const uint16_t lo = read8((addr + 1u) & 0xFFFFFFu);
+    const uint16_t lo = read8(H8510Cpu::nextAddrInPage(addr));
     return static_cast<uint16_t>((hi << 8) | lo);
 }
 
@@ -157,7 +229,7 @@ void Qs61Board::write16(uint32_t addr, uint16_t val) {
         return;
     }
     write8(addr, static_cast<uint8_t>((val >> 8) & 0xFFu));
-    write8((addr + 1u) & 0xFFFFFFu, static_cast<uint8_t>(val & 0xFFu));
+    write8(H8510Cpu::nextAddrInPage(addr), static_cast<uint8_t>(val & 0xFFu));
 }
 
 int Qs61Board::runCycles(int cycles) {
@@ -171,16 +243,37 @@ int Qs61Board::runCycles(int cycles) {
     return ran;
 }
 
+void Qs61Board::stepCpuForAudioFrame(double cyclesPerFrame) {
+    cycleRemainder_ += cyclesPerFrame;
+    if (cycleRemainder_ < 1.0) return;
+    const int toRun = static_cast<int>(cycleRemainder_);
+    cycleRemainder_ -= static_cast<double>(runCycles(toRun));
+}
+
+double Qs61Board::nativeSampleRateHz() const {
+    if (fxAsic.is44k1Mode()) return kSampleRate44k1;
+    if (fxAsic.regs[0x0B] == 0u && sram.size() > kClockModeSramOff && (sram[kClockModeSramOff] & 1u) != 0u) {
+        return kSampleRate44k1;
+    }
+    return kAudioSampleRate;
+}
+
 void Qs61Board::runMs(double ms) {
-    if (!romLoaded || ms <= 0.0) return;
-    const int totalCycles = static_cast<int>(std::lround((ms / 1000.0) * kH8510PhiHz));
-    constexpr int kChunk = 5000;
-    int done = 0;
-    while (done < totalCycles) {
-        const int step = std::min(kChunk, totalCycles - done);
-        runCycles(step);
-        fxAsic.tickAudioFrame();
-        done += step;
+    if (!romLoaded || !std::isfinite(ms) || ms <= 0.0) return;
+    int64_t remaining = static_cast<int64_t>(std::llround((ms / 1000.0) * kH8510PhiHz * clockScale_));
+    while (remaining > 0) {
+        if (fxFrameCycleBudget_ < 1.0) {
+            fxFrameCycleBudget_ += kCyclesPerSample;
+        }
+        const int budget = static_cast<int>(fxFrameCycleBudget_);
+        const int slice = static_cast<int>(std::min<int64_t>(remaining, static_cast<int64_t>(budget)));
+        const int ran = runCycles(slice);
+        if (ran <= 0) break;
+        remaining -= static_cast<int64_t>(ran);
+        fxFrameCycleBudget_ -= static_cast<double>(ran);
+        if (fxFrameCycleBudget_ < 1.0) {
+            fxAsic.tickAudioFrame();
+        }
     }
 }
 
@@ -219,17 +312,10 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
 
     updateLcdHintIfChanged();
 
-    constexpr int kBatch = 16;
     const double cyclesPerFrame = kCyclesPerSample * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
-        if ((f & (kBatch - 1)) == 0) {
-            const int subLen = std::min(kBatch, numFrames - f);
-            cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
-            const int toRun = (cycleRemainder_ >= 1.0) ? static_cast<int>(cycleRemainder_) : 0;
-            if (toRun > 0)
-                cycleRemainder_ -= static_cast<double>(runCycles(toRun));
-        }
+        stepCpuForAudioFrame(cyclesPerFrame);
         fxAsic.tickAudioFrame();
         float L = 0.0f, R = 0.0f, dL = 0.0f, dR = 0.0f, wL = 0.0f, wR = 0.0f;
         sgAsic.renderSampleMulti(fxAsic, panel.masterVolume, L, R, dL, dR, wL, wR);
@@ -251,17 +337,10 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
 
     updateLcdHintIfChanged();
 
-    constexpr int kBatch = 16;
     const double cyclesPerFrame = kCyclesPerSample * clockScale_;
 
     for (int f = 0; f < numFrames; ++f) {
-        if ((f & (kBatch - 1)) == 0) {
-            const int subLen = std::min(kBatch, numFrames - f);
-            cycleRemainder_ += cyclesPerFrame * static_cast<double>(subLen);
-            const int toRun = (cycleRemainder_ >= 1.0) ? static_cast<int>(cycleRemainder_) : 0;
-            if (toRun > 0)
-                cycleRemainder_ -= static_cast<double>(runCycles(toRun));
-        }
+        stepCpuForAudioFrame(cyclesPerFrame);
         fxAsic.tickAudioFrame();
         sgAsic.renderSample(fxAsic, panel.masterVolume, outStereo[f * 2], outStereo[f * 2 + 1]);
     }
@@ -270,13 +349,13 @@ void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
 void Qs61Board::saveLiveEditState(std::vector<uint8_t>& out) const {
     out.clear();
     // Magic 'QSEB' + ver 1 + 128KB SRAM + LCD ddram(128) + cgram(64) + 6 floats (panel)
-    out.reserve(8 + sram.size() + lcd.ddram.size() + lcd.cgram.size() + 32);
-    const uint8_t hdr[8] = { 'Q', 'S', 'E', 'B', 1, 0, 0, 0 };
-    out.insert(out.end(), hdr, hdr + 8);
+    out.reserve(kLiveEditMinSize);
+    const uint8_t hdr[kLiveEditHeaderSize] = { 'Q', 'S', 'E', 'B', kLiveEditVersion, 0, 0, 0 };
+    out.insert(out.end(), hdr, hdr + kLiveEditHeaderSize);
     out.insert(out.end(), sram.begin(), sram.end());
     out.insert(out.end(), lcd.ddram.begin(), lcd.ddram.end());
     out.insert(out.end(), lcd.cgram.begin(), lcd.cgram.end());
-    const float pf[6] = {
+    const float pf[kLiveEditFloatCount] = {
         panel.masterVolume, panel.sliderA, panel.sliderB,
         panel.sliderC, panel.sliderD, fxAsic.fxWetScale
     };
@@ -285,69 +364,93 @@ void Qs61Board::saveLiveEditState(std::vector<uint8_t>& out) const {
 }
 
 bool Qs61Board::loadLiveEditState(const uint8_t* data, size_t len) {
-    const size_t minSize = 8 + kSramSize + 128 + 64 + 24;
-    if (!data || len < minSize) return false;
+    if (!data || len < kLiveEditMinSize || sram.size() < kSramSize) return false;
     if (data[0] != 'Q' || data[1] != 'S' || data[2] != 'E' || data[3] != 'B') return false;
-    size_t off = 8;
-    std::memcpy(sram.data(), data + off, kSramSize);
-    off += kSramSize;
-    std::memcpy(lcd.ddram.data(), data + off, 128);
-    off += 128;
-    std::memcpy(lcd.cgram.data(), data + off, 64);
-    off += 64;
-    float pf[6]{};
-    std::memcpy(pf, data + off, sizeof(pf));
-    panel.masterVolume = pf[0];
-    panel.sliderA = pf[1];
-    panel.sliderB = pf[2];
-    panel.sliderC = pf[3];
-    panel.sliderD = pf[4];
-    fxAsic.fxWetScale = pf[5];
+    if (data[4] != kLiveEditVersion) return false;
+
+    const size_t floatsOff = kLiveEditHeaderSize + kSramSize + kLcdDdramSize + kLcdCgramSize;
+    float pf[kLiveEditFloatCount]{};
+    std::memcpy(pf, data + floatsOff, sizeof(pf));
+    for (float& v : pf) {
+        if (!std::isfinite(v)) return false;
+        v = std::clamp(v, 0.0f, 1.0f);
+    }
+
+    std::memcpy(sram.data(), data + kLiveEditHeaderSize, kSramSize);
+    applyLiveEditFloats(panel, fxAsic, pf);
+
+    if (romLoaded) {
+        // Firmware warm reset (0x0003CE, magic 0x9A37 @ 0x1862) skips re-initializing
+        // 0x1832..0x48D9 (live Program/Mix/FX edit buffers & Global settings) and
+        // 0x10000..0x1FFFF (User Bank), preserves Prog/Mix mode (0x01D7 bit 3), and
+        // reloads SG/FX/LCD cleanly without corrupting a live ISR stack.
+        resetForBoot(true, kWarmBootMs);
+        applyLiveEditFloats(panel, fxAsic, pf);
+        lastLcdHintWriteCount_ = UINT64_MAX;
+        return true;
+    }
+
+    const size_t ddramOff = kLiveEditHeaderSize + kSramSize;
+    std::memcpy(lcd.ddram.data(), data + ddramOff, kLcdDdramSize);
+    std::memcpy(lcd.cgram.data(), data + ddramOff + kLcdDdramSize, kLcdCgramSize);
     lastLcdHintWriteCount_ = UINT64_MAX;
     return true;
 }
 
 void Qs61Board::buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out) const {
-    // Alesis QS6.1 User Program Dump: F0 00 00 0E 0E 00 <prog 0..127> <400 packed 7-bit bytes from 350B program> F7
+    // Alesis QS6.1 User Program Dump: F0 00 00 0E 0E 00 <prog 0..127> <400 packed 7-bit bytes from 350B> F7
     out.clear();
-    out.reserve(408);
+    out.reserve(kUserProgSysexLen);
     out.push_back(0xF0);
     out.push_back(0x00);
     out.push_back(0x00);
     out.push_back(0x0E); // Alesis manufacturer ID
     out.push_back(0x0E); // QS6 / QS6.1 family ID
-    out.push_back(0x00); // Opcode 0x00 = User Program Dump
-    out.push_back(static_cast<uint8_t>(progNum & 0x7F));
+    out.push_back(0x00); // Opcode 0x00 = User Program Dump (0x01 = Dump Request)
+    out.push_back(static_cast<uint8_t>(progNum & 0x7Fu));
 
-    // Pack 350 bytes from User Program SRAM region (8 bits -> 7 bits: every 7 raw bytes -> 8 MIDI bytes)
-    const size_t baseOff = (static_cast<size_t>(progNum & 0x7F) * 350u) % (kSramSize - 350u);
-    for (size_t blk = 0; blk < 50; ++blk) {
-        uint8_t src[7]{};
-        for (size_t i = 0; i < 7; ++i) src[i] = sram[baseOff + blk * 7 + i];
-        // Alesis QS 7-bit packing (bit-stream LSB first, 56 bits -> 8 x 7-bit bytes)
+    std::array<uint8_t, kUserProgWireRaw> raw350{};
+    const size_t baseOff = kUserProgBase + static_cast<size_t>(progNum & 0x7Fu) * kUserProgStride;
+    const size_t sramLimit = std::min(sram.size(), kSramSize);
+    if (baseOff + kUserProgStride <= sramLimit) {
+        std::memcpy(raw350.data() + 1, sram.data() + baseOff, kUserProgStride);
+    }
+
+    // Alesis QS 7-bit packing (bit-stream LSB first, 56 bits -> 8 x 7-bit MIDI bytes)
+    for (size_t blk = 0; blk < kUserProgWireBlocks; ++blk) {
         uint64_t bits = 0;
-        for (size_t i = 0; i < 7; ++i) bits |= (static_cast<uint64_t>(src[i]) << (i * 8));
-        for (size_t j = 0; j < 8; ++j) out.push_back(static_cast<uint8_t>((bits >> (j * 7)) & 0x7Fu));
+        for (size_t i = 0; i < 7; ++i) {
+            bits |= static_cast<uint64_t>(raw350[blk * 7 + i]) << (i * 8);
+        }
+        for (size_t j = 0; j < 8; ++j) {
+            out.push_back(static_cast<uint8_t>((bits >> (j * 7)) & 0x7Fu));
+        }
     }
     out.push_back(0xF7);
 }
 
 bool Qs61Board::importSysexBytes(const uint8_t* data, size_t len) {
-    if (!data || len < 8 || data[0] != 0xF0) return false;
+    if (!data || len < 8 || data[0] != 0xF0u) return false;
     // Forward real Alesis QS SysEx messages directly into H8/510 SCI0 MIDI input
     if (romLoaded) {
         sendMidi(data, len);
     }
-    // Also unpack Alesis User Program Dump (F0 00 00 0E 0E 00 <prog> <400B> F7) into SRAM for deterministic offline recall
-    if (len >= 408 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x0E && data[4] == 0x0E && data[5] == 0x00) {
-        const uint8_t progNum = static_cast<uint8_t>(data[6] & 0x7F);
-        const size_t baseOff = (static_cast<size_t>(progNum) * 350u) % (kSramSize - 350u);
-        for (size_t blk = 0; blk < 50; ++blk) {
-            uint64_t bits = 0;
-            for (size_t j = 0; j < 8; ++j) bits |= (static_cast<uint64_t>(data[7 + blk * 8 + j] & 0x7Fu) << (j * 7));
-            for (size_t i = 0; i < 7; ++i) sram[baseOff + blk * 7 + i] = static_cast<uint8_t>((bits >> (i * 8)) & 0xFFu);
+    if (!isUserProgramDump(data, len)) return true;
+
+    std::array<uint8_t, kUserProgWireRaw> raw350{};
+    for (size_t blk = 0; blk < kUserProgWireBlocks; ++blk) {
+        uint64_t bits = 0;
+        for (size_t j = 0; j < 8; ++j) {
+            bits |= static_cast<uint64_t>(data[7 + blk * 8 + j] & 0x7Fu) << (j * 7);
         }
-        return true;
+        for (size_t i = 0; i < 7; ++i) {
+            raw350[blk * 7 + i] = static_cast<uint8_t>((bits >> (i * 8)) & 0xFFu);
+        }
+    }
+    const size_t baseOff = kUserProgBase + static_cast<size_t>(data[6] & 0x7Fu) * kUserProgStride;
+    const size_t sramLimit = std::min(sram.size(), kSramSize);
+    if (baseOff + kUserProgStride <= sramLimit) {
+        std::memcpy(sram.data() + baseOff, raw350.data() + 1, kUserProgStride);
     }
     return true;
 }

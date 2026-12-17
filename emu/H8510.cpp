@@ -253,11 +253,10 @@ uint8_t H8510Cpu::readEa8() {
     if (ea == 0x04) return static_cast<uint8_t>(eaDisp_ & 0xFF);
     if ((ea & 0xF8) == 0xA0) return r8r(ea & 7);
     if (ea == 0xB7 || ea == 0xC7) {
-        eaByte_ = static_cast<uint8_t>(ea | 8);
-        eaHasAddr_ = false;
+        eaByte_ = static_cast<uint8_t>(ea | 8u);
         const uint16_t v = readEa16();
         eaByte_ = ea;
-        return static_cast<uint8_t>(v & 0xFF);
+        return static_cast<uint8_t>(v & 0xFFu);
     }
     const uint8_t v = read8Fast(resolveEaAddr());
     commitEa();
@@ -268,8 +267,13 @@ void H8510Cpu::writeEa8(uint8_t val) {
     const uint8_t ea = eaByte_;
     if ((ea & 0xF8) == 0xA0) { r8w(ea & 7, val); return; }
     if (ea == 0xB7 || ea == 0xC7) {
-        eaByte_ = static_cast<uint8_t>(ea | 8);
-        eaHasAddr_ = false;
+        if (eaHasAddr_) {
+            // RMW write: reuse the byte slot resolved by readEa8() instead of recomputing
+            // from the updated SP or clobbering the upper padding byte.
+            write8Fast(nextAddrInPage(eaAddrCache_), val);
+            return;
+        }
+        eaByte_ = static_cast<uint8_t>(ea | 8u);
         writeEa16(val);
         eaByte_ = ea;
         return;
@@ -714,15 +718,16 @@ int H8510Cpu::execGeneral(uint8_t ea) {
             return illegalOpcode();
         }
 
-        case 0x01: {
+        case 0x01: { // ADD:Q (#+1/#+2/#-1/#-2); op2 bit 1 must be 0 (reject 0x0A/0x0B/0x0E/0x0F)
+            if ((op2 & 0x02u) != 0u) return illegalOpcode();
+            // H8/500 ADD:Q performs two's-complement addition (EAd + imm -> EAd), so C
+            // reflects carry-out from adding 0xFF/0xFE (or 0xFFFF/0xFFFE), not borrow.
             const int delta = ((op2 & 1) ? 2 : 1) * ((op2 & 4) ? -1 : 1);
             if (w) {
-                const uint16_t v = add16(readEa16(), static_cast<uint16_t>(delta));
-                writeEa16(v);
-            } else {
-                const uint8_t v = add8(readEa8(), static_cast<uint8_t>(delta & 0xFF));
-                writeEa8(v);
+                writeEa16(add16(readEa16(), static_cast<uint16_t>(delta)));
+                return 5;
             }
+            writeEa8(add8(readEa8(), static_cast<uint8_t>(delta & 0xFF)));
             return 5;
         }
 
@@ -912,17 +917,15 @@ int H8510Cpu::execUnary(uint8_t op2, bool w) {
             setNzv16(swapped);
             return 3;
         }
-        case 0x11: { // EXTS
+        case 0x11: { // EXTS: updates N/Z, clears V, preserves C
             const uint16_t v = static_cast<uint16_t>(static_cast<int16_t>(static_cast<int8_t>(r8r(rn))));
             r16w(rn, v);
-            sr &= static_cast<uint16_t>(~kSrC);
             setNzv16(v);
             return 3;
         }
-        case 0x12: { // EXTU
+        case 0x12: { // EXTU: updates N/Z, clears V, preserves C
             const uint16_t v = r8r(rn);
             r16w(rn, v);
-            sr &= static_cast<uint16_t>(~kSrC);
             setNzv16(v);
             return 3;
         }
@@ -1170,19 +1173,19 @@ int H8510Cpu::execAluCreg(int kind, int cr, bool w) {
         }
         noIrqNext_ = true;
         return 7;
-    } else {
-        const uint8_t imm = readEa8();
-        switch (cr) {
-            case 1: sr = static_cast<uint16_t>((sr & 0xFF00) | (apply(sr & 0x0F, imm & 0x0F) & 0x0F)); break;
-            case 3: br = static_cast<uint8_t>(apply(br, imm) & 0xFF); setNzv8(br); break;
-            case 4: ep = static_cast<uint8_t>(apply(ep, imm) & 0xFF); setNzv8(ep); break;
-            case 5: dp = static_cast<uint8_t>(apply(dp, imm) & 0xFF); setNzv8(dp); break;
-            case 7: tp = static_cast<uint8_t>(apply(tp, imm) & 0xFF); setNzv8(tp); break;
-            default: break;
-        }
-        noIrqNext_ = true;
-        return 4;
     }
+
+    const uint8_t imm = readEa8();
+    switch (cr) {
+        case 1: sr = static_cast<uint16_t>((sr & 0xFF00) | (apply(sr & 0x0F, imm & 0x0F) & 0x0F)); break;
+        case 3: br = static_cast<uint8_t>(apply(br, imm) & 0xFF); break;
+        case 4: ep = static_cast<uint8_t>(apply(ep, imm) & 0xFF); break;
+        case 5: dp = static_cast<uint8_t>(apply(dp, imm) & 0xFF); break;
+        case 7: tp = static_cast<uint8_t>(apply(tp, imm) & 0xFF); break;
+        default: break;
+    }
+    noIrqNext_ = true;
+    return 4;
 }
 
 int H8510Cpu::execLdc(int cr, bool w) {
@@ -1202,27 +1205,21 @@ int H8510Cpu::execLdc(int cr, bool w) {
         } else if (cr == 7) {
             tp = static_cast<uint8_t>(v & 0xFF);
         }
-    } else if (cr == 4 && (eaByte_ == 0xB7 || eaByte_ == 0xC7)) {
-        const uint8_t orig = eaByte_;
-        eaByte_ = static_cast<uint8_t>(orig | 8);
-        eaHasAddr_ = false;
-        const uint16_t v = readEa16();
-        eaByte_ = orig;
-        ep = static_cast<uint8_t>((v >> 8) & 0xFF);
-        dp = static_cast<uint8_t>(v & 0xFF);
-    } else {
-        const uint8_t v = readEa8();
-        switch (cr) {
-            case 1: sr = static_cast<uint16_t>((sr & 0xFF00) | (v & 0x0F)); break;
-            case 3: br = v; break;
-            case 4: ep = v; break;
-            case 5: dp = v; break;
-            case 7: tp = v; break;
-            default: break;
-        }
+        noIrqNext_ = true;
+        return 5;
+    }
+
+    const uint8_t v = readEa8();
+    switch (cr) {
+        case 1: sr = static_cast<uint16_t>((sr & 0xFF00) | (v & 0x0F)); break;
+        case 3: br = v; break;
+        case 4: ep = v; break;
+        case 5: dp = v; break;
+        case 7: tp = v; break;
+        default: break;
     }
     noIrqNext_ = true;
-    return w ? 5 : 4;
+    return 4;
 }
 
 int H8510Cpu::execStc(int cr, bool w) {
@@ -1232,25 +1229,20 @@ int H8510Cpu::execStc(int cr, bool w) {
         else if (cr == 4) writeEa16(static_cast<uint16_t>((static_cast<uint16_t>(ep) << 8) | dp));
         else if (cr == 5) writeEa16(static_cast<uint16_t>((static_cast<uint16_t>(dp) << 8) | dp));
         else if (cr == 7) writeEa16(static_cast<uint16_t>((static_cast<uint16_t>(tp) << 8) | tp));
-    } else if (cr == 4 && (eaByte_ == 0xB7 || eaByte_ == 0xC7)) {
-        const uint8_t orig = eaByte_;
-        eaByte_ = static_cast<uint8_t>(orig | 8);
-        eaHasAddr_ = false;
-        writeEa16(static_cast<uint16_t>((static_cast<uint16_t>(ep) << 8) | dp));
-        eaByte_ = orig;
-    } else {
-        uint8_t v = 0;
-        switch (cr) {
-            case 1: v = static_cast<uint8_t>(sr & 0x0F); break;
-            case 3: v = br; break;
-            case 4: v = ep; break;
-            case 5: v = dp; break;
-            case 7: v = tp; break;
-            default: break;
-        }
-        writeEa8(v);
+        return 5;
     }
-    return w ? 5 : 4;
+
+    uint8_t v = 0;
+    switch (cr) {
+        case 1: v = static_cast<uint8_t>(sr & 0x0F); break;
+        case 3: v = br; break;
+        case 4: v = ep; break;
+        case 5: v = dp; break;
+        case 7: v = tp; break;
+        default: break;
+    }
+    writeEa8(v);
+    return 4;
 }
 
 int H8510Cpu::illegalOpcode() {
