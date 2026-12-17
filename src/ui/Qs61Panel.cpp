@@ -24,8 +24,23 @@ bool isBlackKeyInOctave(int noteInOct) {
     return noteInOct == 1 || noteInOct == 3 || noteInOct == 6 || noteInOct == 8 || noteInOct == 10;
 }
 
+constexpr juce::int64 kSampleRomMinBytes = juce::int64{4} * 1024 * 1024;
+constexpr int kQwertyVelocity = 105;
+
+constexpr int kQwertyKeys[] = {
+    'Z', 'S', 'X', 'D', 'C', 'V', 'G', 'B', 'H', 'N', 'J', 'M', ',',
+    'Q', '2', 'W', '3', 'E', 'R', '5', 'T', '6', 'Y', '7', 'U', 'I', '9', 'O', '0', 'P'
+};
+
+bool hasShortcutModifier(const juce::ModifierKeys& mods) {
+    return mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
+}
+
 int qwertyKeyToMidi(int keyCode) {
-    switch (std::toupper(keyCode)) {
+    if (keyCode < 0 || keyCode > 127) {
+        return -1;
+    }
+    switch (std::toupper(static_cast<unsigned char>(keyCode))) {
         case 'Z': return 48;
         case 'S': return 49;
         case 'X': return 50;
@@ -38,6 +53,7 @@ int qwertyKeyToMidi(int keyCode) {
         case 'N': return 57;
         case 'J': return 58;
         case 'M': return 59;
+        case ',': return 60;
         case 'Q': return 60;
         case '2': return 61;
         case 'W': return 62;
@@ -56,6 +72,53 @@ int qwertyKeyToMidi(int keyCode) {
         case '0': return 75;
         case 'P': return 76;
         default: return -1;
+    }
+}
+
+std::array<bool, 128> sampleHeldQwertyNotes() {
+    std::array<bool, 128> held{};
+    for (int keyCode : kQwertyKeys) {
+        if (!juce::KeyPress::isKeyCurrentlyDown(keyCode)) continue;
+        const int note = qwertyKeyToMidi(keyCode);
+        if (note >= 0 && note < static_cast<int>(held.size())) {
+            held[static_cast<size_t>(note)] = true;
+        }
+    }
+    return held;
+}
+
+bool zipContainsLargeRomImage(const juce::File& file) {
+    juce::ZipFile zip(file);
+    for (int i = 0; i < zip.getNumEntries(); ++i) {
+        const auto* entry = zip.getEntry(i);
+        if (entry == nullptr) continue;
+        if (entry->filename.endsWithChar('/') || entry->filename.endsWithChar('\\')) continue;
+        if (hasRomImageExtension(entry->filename.toLowerCase())
+            && entry->uncompressedSize >= kSampleRomMinBytes) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isSampleRomFile(const juce::File& file) {
+    if (file.hasFileExtension(".zip")) {
+        return zipContainsLargeRomImage(file);
+    }
+    return file.getSize() >= kSampleRomMinBytes;
+}
+
+void routeDroppedFile(AlesisQs61Processor& proc, const juce::File& file) {
+    if (file.hasFileExtension(".syx") || file.hasFileExtension(".qs61patch")) {
+        proc.importPatchFile(file);
+        return;
+    }
+    if (isSampleRomFile(file)) {
+        proc.loadSampleRomFile(file);
+        return;
+    }
+    if (!proc.loadFirmwareFile(file, false)) {
+        proc.loadSampleRomFile(file);
     }
 }
 
@@ -126,6 +189,52 @@ void drawSilkscreenMatrixRow(
 
 } // namespace
 
+bool hasRomImageExtension(const juce::String& lowerNameOrExt) {
+    return lowerNameOrExt.endsWith(".bin")
+        || lowerNameOrExt.endsWith(".rom")
+        || lowerNameOrExt.endsWith(".img")
+        || lowerNameOrExt.endsWith(".srom");
+}
+
+bool pressQwertyKey(const juce::KeyPress& key, std::array<bool, 128>& notesDown, AlesisQs61Processor& proc) {
+    if (hasShortcutModifier(key.getModifiers())) return false;
+    const int note = qwertyKeyToMidi(key.getKeyCode());
+    if (note < 0 || note >= static_cast<int>(notesDown.size())) return false;
+    if (!notesDown[static_cast<size_t>(note)]) {
+        notesDown[static_cast<size_t>(note)] = true;
+        proc.uiSetKey(note, true, kQwertyVelocity);
+    }
+    return true;
+}
+
+bool syncQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc) {
+    const auto heldNow = sampleHeldQwertyNotes();
+    const bool allowKeyDown = !hasShortcutModifier(juce::ModifierKeys::getCurrentModifiers());
+    bool changed = false;
+    for (size_t note = 0; note < notesDown.size(); ++note) {
+        if (allowKeyDown && heldNow[note] && !notesDown[note]) {
+            notesDown[note] = true;
+            proc.uiSetKey(static_cast<int>(note), true, kQwertyVelocity);
+            changed = true;
+            continue;
+        }
+        if (!heldNow[note] && notesDown[note]) {
+            notesDown[note] = false;
+            proc.uiSetKey(static_cast<int>(note), false);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+void releaseQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc) {
+    for (size_t note = 0; note < notesDown.size(); ++note) {
+        if (!notesDown[note]) continue;
+        notesDown[note] = false;
+        proc.uiSetKey(static_cast<int>(note), false);
+    }
+}
+
 Qs61Panel::Qs61Panel(AlesisQs61Processor& proc) : proc_(proc) {
     setWantsKeyboardFocus(false);
     chassisBackdrop_ = buildChassisBackdrop(kLogicalW, kCompactH, kTopBarH, kCheekW, kKeybedTop, kKeybedBot);
@@ -136,6 +245,7 @@ Qs61Panel::Qs61Panel(AlesisQs61Processor& proc) : proc_(proc) {
 
 Qs61Panel::~Qs61Panel() {
     stopTimer();
+    releaseAllQwertyNotes();
     endGesture();
 }
 
@@ -1311,33 +1421,22 @@ void Qs61Panel::mouseExit(const juce::MouseEvent&) {
     if (onHoverInfo) onHoverInfo({}, {}, -1, false, false, {});
 }
 
+void Qs61Panel::releaseAllQwertyNotes() {
+    releaseQwertyNotes(qwertyKeysDown_, proc_);
+}
+
+void Qs61Panel::focusLost(FocusChangeType /*cause*/) {
+    releaseAllQwertyNotes();
+}
+
 bool Qs61Panel::keyPressed(const juce::KeyPress& key) {
     if (!qwertyEnabled_) return false;
-    const int midi = qwertyKeyToMidi(key.getKeyCode());
-    if (midi >= 0 && !qwertyKeysDown_[static_cast<size_t>(midi)]) {
-        qwertyKeysDown_[static_cast<size_t>(midi)] = true;
-        proc_.uiSetKey(midi, true, 105);
-        return true;
-    }
-    return false;
+    return pressQwertyKey(key, qwertyKeysDown_, proc_);
 }
 
 bool Qs61Panel::keyStateChanged(bool) {
     if (!qwertyEnabled_) return false;
-    bool changed = false;
-    static constexpr int kTracked[] = {
-        'Z','S','X','D','C','V','G','B','H','N','J','M',
-        'Q','2','W','3','E','R','5','T','6','Y','7','U','I','9','O','0','P'
-    };
-    for (int kc : kTracked) {
-        const int midi = qwertyKeyToMidi(kc);
-        if (midi >= 0 && qwertyKeysDown_[static_cast<size_t>(midi)] && !juce::KeyPress::isKeyCurrentlyDown(kc)) {
-            qwertyKeysDown_[static_cast<size_t>(midi)] = false;
-            proc_.uiSetKey(midi, false);
-            changed = true;
-        }
-    }
-    return changed;
+    return syncQwertyNotes(qwertyKeysDown_, proc_);
 }
 
 void Qs61Panel::handleUtilAction(const juce::String& id) {
@@ -1369,7 +1468,7 @@ void Qs61Panel::handleUtilAction(const juce::String& id) {
 void Qs61Panel::openFirmwareChooser() {
     auto startDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Select Alesis QS6.1 Firmware ROM (.bin / .rom / .zip)", startDir, "*.bin;*.rom;*.img;*.zip");
+        "Select Alesis QS6.1 Firmware ROM (.bin / .rom / .img / .zip)", startDir, "*.bin;*.rom;*.img;*.zip");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [this](const juce::FileChooser& fc) {
             auto file = fc.getResult();
@@ -1385,7 +1484,7 @@ void Qs61Panel::openFirmwareChooser() {
 void Qs61Panel::openSampleRomChooser() {
     auto startDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Select Optional 16 MB Alesis QS6.1 Sample Sound ROM (.bin / .rom / .zip)", startDir, "*.bin;*.rom;*.img;*.zip");
+        "Select Optional 16 MB Alesis QS6.1 Sample Sound ROM (.bin / .rom / .img / .srom / .zip)", startDir, "*.bin;*.rom;*.img;*.srom;*.zip");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [this](const juce::FileChooser& fc) {
             auto file = fc.getResult();
@@ -1400,8 +1499,8 @@ void Qs61Panel::openSampleRomChooser() {
 
 bool Qs61Panel::isInterestedInFileDrag(const juce::StringArray& files) {
     for (const auto& f : files) {
-        auto low = f.toLowerCase();
-        if (low.endsWith(".bin") || low.endsWith(".rom") || low.endsWith(".img") || low.endsWith(".zip") || low.endsWith(".syx")) {
+        const auto low = f.toLowerCase();
+        if (hasRomImageExtension(low) || low.endsWith(".zip") || low.endsWith(".syx")) {
             return true;
         }
     }
@@ -1420,21 +1519,7 @@ void Qs61Panel::fileDragExit(const juce::StringArray&) {
 
 void Qs61Panel::loadDroppedFile(const juce::File& file) {
     if (!file.existsAsFile()) return;
-    if (file.hasFileExtension(".syx")) {
-        proc_.importPatchFile(file);
-        refreshSnapshot();
-        repaint();
-        return;
-    }
-    if (!file.hasFileExtension(".zip") && file.getSize() >= 4 * 1024 * 1024) {
-        proc_.loadSampleRomFile(file);
-        refreshSnapshot();
-        repaint();
-        return;
-    }
-    if (!proc_.loadFirmwareFile(file, false)) {
-        proc_.loadSampleRomFile(file);
-    }
+    routeDroppedFile(proc_, file);
     refreshSnapshot();
     repaint();
 }

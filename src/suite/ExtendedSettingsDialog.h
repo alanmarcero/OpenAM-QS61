@@ -126,16 +126,17 @@ private:
         auto *page = new juce::Component();
         int y = 10;
 
-        auto addToggle = [&](const juce::String &label, bool val, std::function<void(bool)> fn) {
+        auto addToggle = [&](const juce::String &label, bool val, std::function<void(bool)> fn) -> juce::ToggleButton * {
             auto *tb = new juce::ToggleButton(label);
             tb->setToggleState(val, juce::dontSendNotification);
             tb->onClick = [tb, cbFn = std::move(fn)]() { cbFn(tb->getToggleState()); };
-            tb->setBounds(12, y, 280, 22);
+            tb->setBounds(12, y, 324, 22);
             page->addAndMakeVisible(tb);
             y += 26;
+            return tb;
         };
 
-        auto addCombo = [&](const juce::String &label, const juce::StringArray &items, int curIdx, std::function<void(int)> fn) {
+        auto addCombo = [&](const juce::String &label, const juce::StringArray &items, int curIdx, std::function<void(int)> fn) -> juce::ComboBox * {
             auto *lbl = new juce::Label({}, label);
             lbl->setBounds(12, y, 160, 22);
             page->addAndMakeVisible(lbl);
@@ -147,6 +148,7 @@ private:
             cb->setBounds(176, y, 160, 22);
             page->addAndMakeVisible(cb);
             y += 28;
+            return cb;
         };
 
         addToggle("Zero-Latency Mode (0-sample lookahead)", settings_.rt.zeroLatencyMode, [this](bool v) {
@@ -161,14 +163,20 @@ private:
                  [this](int idx) { settings_.rt.offlineQuality = idx; emitChange(); });
         addCombo("Safety Limiter:", {"Off", "Soft Clip (0 smp)", "Brickwall (0 smp)", "Lookahead (64 smp)"},
                  settings_.rt.limiterMode, [this](int idx) { settings_.rt.limiterMode = idx; emitChange(); });
-        addCombo("HW Safety Buffer:", {"0 Blocks (Min Latency)", "1 Block", "2 Blocks"},
-                 settings_.rt.safetyBufferBlocks, [this](int idx) { settings_.rt.safetyBufferBlocks = idx; emitChange(); });
+        if (auto *sb = addCombo("HW Safety Buffer:", {"0 Blocks (Host-Managed)", "1 Block (N/A)", "2 Blocks (N/A)"},
+                                settings_.rt.safetyBufferBlocks, [this](int idx) { settings_.rt.safetyBufferBlocks = idx; emitChange(); })) {
+            sb->setEnabled(false);
+            sb->setTooltip("Buffer size is managed by the host DAW or standalone audio device.");
+        }
         addToggle("Turbo MIDI (vs Authentic 31.25 kbps UART)", settings_.rt.turboMidi, [this](bool v) {
             settings_.rt.turboMidi = v; emitChange();
         });
-        addToggle("CPU Multicore Processing", settings_.rt.multicoreEnabled, [this](bool v) {
+        if (auto *mc = addToggle("CPU Multicore (N/A: single-core H8/510)", settings_.rt.multicoreEnabled, [this](bool v) {
             settings_.rt.multicoreEnabled = v; emitChange();
-        });
+        })) {
+            mc->setEnabled(false);
+            mc->setTooltip("Cycle-accurate H8/510 mainboard emulation runs sequentially on one thread.");
+        }
         addToggle("OpenGL UI Acceleration (restart editor)", settings_.useOpenGl, [this](bool v) {
             settings_.useOpenGl = v; emitChange();
         });

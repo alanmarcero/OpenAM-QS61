@@ -7,18 +7,196 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 namespace {
 
 constexpr uint32_t kStateMagic = 0x51533631u; // 'QS61' (legacy v1 binary)
 constexpr uint32_t kStateVersion = 1u;
+constexpr double kPi = 3.14159265358979323846;
+constexpr size_t kFirmwareMinBytes = 0x40000u;
+constexpr size_t kFirmwareMaxBytes = 0x100000u;
+constexpr size_t kSampleRomMinBytes = 0x100000u;
+constexpr size_t kSampleRomMaxBytes = 0x4000000u;
+constexpr int64_t kSampleRomArchiveThreshold = 0x400000; // 4 MB
+constexpr size_t kSramMagicOffset = 0x1862u;
+constexpr size_t kSramUserBank = 0x10000u;
+constexpr size_t kProgramStride = 349u;
+constexpr std::array<size_t, 4> kRomBankOffsets = { 0x20000u, 0x30000u, 0x40000u, 0x50000u };
 
-float hermite4(float y0, float y1, float y2, float y3, float t) {
-    const float c0 = y1;
-    const float c1 = 0.5f * (y2 - y0);
-    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
-    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
-    return ((c3 * t + c2) * t + c1) * t + c0;
+constexpr const char* kParamIds[] = {
+    "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d",
+    "pitch_wheel", "mod_wheel", "sustain", "fx_mix"
+};
+
+int paramIndexForId(const juce::String& id) noexcept {
+    for (int i = 0; i < 9; ++i) {
+        if (id == kParamIds[i]) return i;
+    }
+    return -1;
+}
+
+bool isPrimaryProgramChannel(int ch1to16, const suite::RtSettings& rt) noexcept {
+    const int expected = (rt.midiChannelFilter > 0) ? rt.midiChannelFilter : 1;
+    return ch1to16 == expected;
+}
+
+float masterDbToLinear(float db) noexcept {
+    const float safe = std::isfinite(db) ? std::clamp(db, -60.0f, 12.0f) : 0.0f;
+    return (safe <= -59.5f) ? 0.0f : std::pow(10.0f, safe * 0.05f);
+}
+
+float nextUniform01(uint32_t& state) noexcept {
+    uint32_t x = state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    state = (x != 0u) ? x : 0x9E3779B9u;
+    return static_cast<float>(state >> 8) * (1.0f / 16777216.0f);
+}
+
+void applyAuthenticDac16(float* buf, int count, uint32_t& rng) noexcept {
+    if (!buf || count <= 0) return;
+    constexpr float kScale = 32768.0f;
+    constexpr float kInvScale = 1.0f / 32768.0f;
+    constexpr float kMaxPos = 32767.0f * kInvScale;
+    for (int i = 0; i < count; ++i) {
+        const float x = buf[i];
+        if (!std::isfinite(x)) { buf[i] = 0.0f; continue; }
+        if (std::fabs(x) <= 1e-9f) continue; // Preserve digital silence
+        const float clamped = std::clamp(x, -1.0f, kMaxPos);
+        const float tpdf = nextUniform01(rng) - nextUniform01(rng);
+        const float q = std::floor(clamped * kScale + tpdf + 0.5f);
+        buf[i] = std::clamp(q, -32768.0f, 32767.0f) * kInvScale;
+    }
+}
+
+void applyStereoWidth(float* left, float* right, int count, float spread01) noexcept {
+    if (!left || !right || left == right || count <= 0 || spread01 <= 0.001f) return;
+    const float width = 1.0f + std::clamp(spread01, 0.0f, 1.0f);
+    for (int i = 0; i < count; ++i) {
+        const float mid = 0.5f * (left[i] + right[i]);
+        const float side = 0.5f * (left[i] - right[i]) * width;
+        left[i] = mid + side;
+        right[i] = mid - side;
+    }
+}
+
+bool hasRomExtension(const juce::String& name) {
+    const auto lower = name.toLowerCase();
+    return lower.endsWith(".bin") || lower.endsWith(".rom") || lower.endsWith(".img")
+        || lower.endsWith(".eprom") || lower.endsWith(".srom");
+}
+
+bool hasWarmBootSramMagic(const std::vector<uint8_t>& sram) noexcept {
+    return sram.size() > kSramMagicOffset + 1u
+        && sram[kSramMagicOffset] == 0x9Au
+        && sram[kSramMagicOffset + 1u] == 0x37u;
+}
+
+uint16_t readWord16(const uint8_t* bytes, size_t byteOff, bool littleEndian) noexcept {
+    if (littleEndian) {
+        return static_cast<uint16_t>(bytes[byteOff] | (static_cast<uint16_t>(bytes[byteOff + 1u]) << 8));
+    }
+    return static_cast<uint16_t>((static_cast<uint16_t>(bytes[byteOff]) << 8) | bytes[byteOff + 1u]);
+}
+
+int scoreSampleRomEndianness(const uint8_t* eprom, size_t epromSize,
+                             const uint8_t* srom, size_t sromSize,
+                             bool littleEndian) noexcept {
+    if (!eprom || !srom || epromSize < 0x10884u) return 0;
+    int score = 0;
+    for (int g = 0; g < 64; ++g) {
+        const int count = eprom[0x10744u + static_cast<size_t>(g)];
+        if (count <= 0) continue;
+        const size_t off = 0x10784u + static_cast<size_t>(g) * 4u;
+        const uint32_t addr = (static_cast<uint32_t>(eprom[off]) << 24)
+                            | (static_cast<uint32_t>(eprom[off + 1u]) << 16)
+                            | (static_cast<uint32_t>(eprom[off + 2u]) << 8)
+                            | static_cast<uint32_t>(eprom[off + 3u]);
+        if (addr < 0x00000Au || addr >= 0x01FF00u) continue;
+        const size_t byteOff = static_cast<size_t>(addr) * 2u;
+        if (byteOff + 12u > sromSize) continue;
+
+        const uint16_t expectedId = static_cast<uint16_t>((static_cast<uint16_t>(g) << 8) | 1u);
+        if (readWord16(srom, byteOff, littleEndian) == expectedId) {
+            score += 20;
+        }
+        for (size_t k = 0; k < 5u; ++k) {
+            const uint16_t w = readWord16(srom, byteOff + 2u + k * 2u, littleEndian);
+            const uint8_t chars[2] = { static_cast<uint8_t>(w >> 8), static_cast<uint8_t>(w & 0xFFu) };
+            for (uint8_t c : chars) {
+                const bool isAlnum = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+                if (isAlnum) { score += 2; continue; }
+                if (c >= 0x20u && c <= 0x7Eu) { score += 1; continue; }
+                score -= 4;
+            }
+        }
+        const uint8_t firstChar = static_cast<uint8_t>(readWord16(srom, byteOff + 2u, littleEndian) >> 8);
+        if (firstChar > 0x20u && firstChar <= 0x7Eu) {
+            score += 2;
+        }
+    }
+    return score;
+}
+
+bool detectSampleRomLittleEndian(const uint8_t* eprom, size_t epromSize,
+                                 const uint8_t* srom, size_t sromSize) noexcept {
+    const int scoreBe = scoreSampleRomEndianness(eprom, epromSize, srom, sromSize, false);
+    const int scoreLe = scoreSampleRomEndianness(eprom, epromSize, srom, sromSize, true);
+    return scoreLe > scoreBe;
+}
+
+// QS6.1 stores each 10-character program name at bit offset 0..69 (10 x 7-bit LSB-first, ASCII - 32).
+std::string decodeQs61ProgramName(const uint8_t* data, size_t size, size_t offset) {
+    if (!data || offset + 9u > size) return {};
+    std::string out(10u, ' ');
+    for (int i = 0; i < 10; ++i) {
+        const size_t bitPos = static_cast<size_t>(i * 7);
+        const size_t byteIdx = bitPos >> 3;
+        const unsigned shift = static_cast<unsigned>(bitPos & 7u);
+        const uint16_t pair = static_cast<uint16_t>(data[offset + byteIdx])
+                            | static_cast<uint16_t>(static_cast<uint16_t>(data[offset + byteIdx + 1u]) << 8);
+        const uint8_t code = static_cast<uint8_t>(((pair >> shift) & 0x7Fu) + 32u);
+        out[static_cast<size_t>(i)] = (code >= 0x20u && code <= 0x7Eu) ? static_cast<char>(code) : ' ';
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    const size_t firstNonSpace = out.find_first_not_of(' ');
+    if (firstNonSpace == std::string::npos) return {};
+    if (firstNonSpace > 0u) out.erase(0u, firstNonSpace);
+    return out;
+}
+
+void decodeAllBankNamesLocked(const qs61::Qs61Board& board,
+                              std::array<std::array<std::string, 128>, 5>& outNames) {
+    for (size_t b = 0; b < 5u; ++b) {
+        for (size_t i = 0; i < 128u; ++i) outNames[b][i].clear();
+    }
+    if (!board.romLoaded) return;
+    for (size_t i = 0; i < 128u; ++i) {
+        outNames[0][i] = decodeQs61ProgramName(board.sram.data(), board.sram.size(), kSramUserBank + i * kProgramStride);
+        for (size_t b = 0; b < 4u; ++b) {
+            outNames[b + 1u][i] = decodeQs61ProgramName(board.rom.data(), board.rom.size(),
+                                                       kRomBankOffsets[b] + i * kProgramStride);
+        }
+    }
+}
+
+juce::String inferQs61Category(int bankMsb, int slot, const juce::String& name) {
+    const auto byName = suite::mapNativeCategoryToStandard({}, name);
+    if (byName != "Init/Other") return byName;
+    if (bankMsb == 4) {
+        static constexpr const char* kGmFamilies[16] = {
+            "Keys", "Pluck", "Keys", "Pluck", "Bass", "Strings", "Strings", "Brass",
+            "Brass", "Brass", "Lead", "Pad", "FX", "Pluck", "Percussion/Drum", "FX"
+        };
+        return kGmFamilies[std::clamp(slot / 8, 0, 15)];
+    }
+    static constexpr const char* kQsGroups[13] = {
+        "Keys", "Keys", "Strings", "Pluck", "Bass", "Brass", "Pad",
+        "Strings", "Pad", "Pad", "Lead", "Arp/Seq", "Percussion/Drum"
+    };
+    return kQsGroups[std::clamp(slot / 10, 0, 12)];
 }
 
 juce::PropertiesFile::Options makeSettingsOptions() {
@@ -51,12 +229,128 @@ bool base64ToBytes(const juce::String& b64, std::vector<uint8_t>& out) {
     return true;
 }
 
-static constexpr const char* kParamIds[] = {
-    "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d",
-    "pitch_wheel", "mod_wheel", "sustain", "fx_mix"
-};
-
 } // namespace
+
+AlesisQs61Processor::PolyphaseResampler::PolyphaseResampler()
+    : kernel(static_cast<size_t>(kPhases + 1) * static_cast<size_t>(kMaxTaps), 0.0f) {
+    buildKernel(48000.0, 48000.0, 48);
+}
+
+int AlesisQs61Processor::PolyphaseResampler::tapsForQuality(int quality) noexcept {
+    if (quality <= 0) return 16;
+    if (quality == 1) return 48;
+    return 64;
+}
+
+double AlesisQs61Processor::PolyphaseResampler::besselI0(double x) noexcept {
+    double sum = 1.0;
+    double term = 1.0;
+    const double halfX = 0.5 * x;
+    for (int k = 1; k <= 64; ++k) {
+        const double ratio = halfX / static_cast<double>(k);
+        term *= ratio * ratio;
+        sum += term;
+        if (term < 1e-12 * sum) break;
+    }
+    return sum;
+}
+
+double AlesisQs61Processor::PolyphaseResampler::computeCutoff(double srcRate, double dstRate) noexcept {
+    if (!std::isfinite(srcRate) || !std::isfinite(dstRate) || srcRate <= 0.0 || dstRate <= 0.0) {
+        return 0.45;
+    }
+    const double scale = (dstRate < srcRate) ? 0.445 : 0.45;
+    return std::clamp(std::min(0.45, scale * (dstRate / srcRate)), 0.01, 0.45);
+}
+
+void AlesisQs61Processor::PolyphaseResampler::buildKernel(double srcRate, double dstRate,
+                                                          int numTaps, double beta) noexcept {
+    const int clampedTaps = std::clamp(numTaps & ~1, 4, kMaxTaps);
+    const size_t required = static_cast<size_t>(kPhases + 1) * static_cast<size_t>(clampedTaps);
+    if (kernel.size() < required) return;
+
+    taps = clampedTaps;
+    cutoff = computeCutoff(srcRate, dstRate);
+    const double safeBeta = std::clamp(beta, 0.0, 14.0);
+    const double invI0 = 1.0 / besselI0(safeBeta);
+    const double half = 0.5 * static_cast<double>(taps);
+
+    for (int p = 0; p <= kPhases; ++p) {
+        const double frac = static_cast<double>(p) / static_cast<double>(kPhases);
+        const double center = (half - 1.0) + frac;
+        float* row = kernel.data() + static_cast<size_t>(p) * static_cast<size_t>(taps);
+        double sum = 0.0;
+        for (int k = 0; k < taps; ++k) {
+            const double x = static_cast<double>(k) - center;
+            const double r = x / half;
+            const double w = (std::fabs(r) < 1.0)
+                           ? (besselI0(safeBeta * std::sqrt(std::max(0.0, 1.0 - r * r))) * invI0)
+                           : 0.0;
+            const double h = (std::fabs(x) < 1e-12)
+                           ? (2.0 * cutoff)
+                           : (std::sin(2.0 * kPi * cutoff * x) / (kPi * x));
+            const double v = h * w;
+            row[k] = static_cast<float>(v);
+            sum += v;
+        }
+        const float invSum = (std::fabs(sum) > 1e-12) ? static_cast<float>(1.0 / sum) : 1.0f;
+        for (int k = 0; k < taps; ++k) {
+            row[k] *= invSum;
+        }
+    }
+}
+
+void AlesisQs61Processor::PolyphaseResampler::resetState() noexcept {
+    phase = 0.0;
+    histL.fill(0.0f);
+    histR.fill(0.0f);
+    clearDryHistory();
+    clearWetHistory();
+}
+
+void AlesisQs61Processor::PolyphaseResampler::clearDryHistory() noexcept {
+    dryHistL.fill(0.0f);
+    dryHistR.fill(0.0f);
+    dryHistValid = false;
+}
+
+void AlesisQs61Processor::PolyphaseResampler::clearWetHistory() noexcept {
+    wetHistL.fill(0.0f);
+    wetHistR.fill(0.0f);
+    wetHistValid = false;
+}
+
+float AlesisQs61Processor::PolyphaseResampler::interpolate(const float* src, int idx, float frac) const noexcept {
+    const float pf = std::clamp(frac, 0.0f, 1.0f) * static_cast<float>(kPhases);
+    const int p0 = std::min(static_cast<int>(pf), kPhases - 1);
+    const float alpha = pf - static_cast<float>(p0);
+    const float* k0 = kernel.data() + static_cast<size_t>(p0) * static_cast<size_t>(taps);
+    const float* k1 = k0 + static_cast<size_t>(taps);
+    const float* s = src + idx;
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+    for (int i = 0; i < taps; ++i) {
+        const float v = s[i];
+        acc0 += v * k0[i];
+        acc1 += v * k1[i];
+    }
+    return acc0 + alpha * (acc1 - acc0);
+}
+
+int AlesisQs61Processor::PolyphaseResampler::processMono(const float* in, int inFrames,
+                                                         float* out, int maxOutFrames,
+                                                         double step) const noexcept {
+    if (!in || !out || inFrames < taps || maxOutFrames <= 0 || step <= 0.0 || kernel.empty()) return 0;
+    const int maxIdx = inFrames - taps;
+    int written = 0;
+    while (written < maxOutFrames) {
+        const double pos = step * static_cast<double>(written);
+        const int idx = static_cast<int>(pos);
+        if (idx > maxIdx) break;
+        out[written++] = interpolate(in, idx, static_cast<float>(pos - static_cast<double>(idx)));
+    }
+    return written;
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout AlesisQs61Processor::createParameterLayout() {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
@@ -116,6 +410,10 @@ AlesisQs61Processor::AlesisQs61Processor()
                          .withOutput("Main", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Dry Voices", juce::AudioChannelSet::stereo(), false)
                          .withOutput("FX Return", juce::AudioChannelSet::stereo(), false)),
+      midiOutByteFifo_(std::make_unique<suite::SpscRing<uint8_t, kMidiOutFifoCap>>()),
+      midiOutFramer_(std::make_unique<suite::MidiOutFramer<kMidiOutFifoCap>>()),
+      pendingMidiFifo_(std::make_unique<suite::SpscRing<uint8_t, kPendingMidiFifoCap>>()),
+      pendingMidiInFramer_(std::make_unique<suite::MidiOutFramer<kPendingMidiFifoCap>>()),
       apvts_(*this, nullptr, "QS61Params", createParameterLayout()),
       midiCc_(apvts_),
       patchManager_("OpenAM-QS61"),
@@ -124,26 +422,34 @@ AlesisQs61Processor::AlesisQs61Processor()
                          .getChildFile("UserBanks")),
       lastSession_(*this, "OpenAM-QS61") {
 
+    // QS6.1 is crystal-locked digital hardware; default vintage drift to 0 so 48 kHz stays zero-copy bypassed.
+    extSettings_.rt.vintageDrift = 0.0f;
     extSettings_.loadDefaults("OpenAM-QS61");
     rtSettingsBuf_.publish(extSettings_.rt);
+    postFx_.prepare(48000.0);
     safetyLimiter_.prepare(48000.0);
+    auxGainSmoothCoeff_ = static_cast<float>(std::exp(-1.0 / (48000.0 * 0.004)));
+    auxMasterGainSmooth_ = masterDbToLinear(extSettings_.rt.masterVolumeDb);
     userBanksRoot_.createDirectory();
     userBanksRoot_.getChildFile("User").createDirectory();
 
-    // Pre-allocate 48kHz resampling buffers for zero RT allocation
+    // Pre-allocate resampling & mono fallback buffers for zero RT allocation
     buf48L_.resize(4096, 0.0f);
     buf48R_.resize(4096, 0.0f);
     dry48L_.resize(4096, 0.0f);
     dry48R_.resize(4096, 0.0f);
     wet48L_.resize(4096, 0.0f);
     wet48R_.resize(4096, 0.0f);
+    monoScratchR_.resize(4096, 0.0f);
+    clearAllNotesLocked();
 
-    for (const char* id : kParamIds) {
-        apvts_.addParameterListener(id, this);
+    for (size_t i = 0; i < kNumParams; ++i) {
+        rawParams_[i] = apvts_.getRawParameterValue(kParamIds[i]);
+        apvts_.addParameterListener(kParamIds[i], this);
     }
 
     board_.onMidiOut = [this](uint8_t byte) {
-        midiOutByteFifo_.push(byte);
+        midiOutByteFifo_->push(byte);
     };
 
     {
@@ -169,121 +475,269 @@ AlesisQs61Processor::~AlesisQs61Processor() {
     for (const char* id : kParamIds) {
         apvts_.removeParameterListener(id, this);
     }
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    board_.onMidiOut = nullptr;
 }
 
 void AlesisQs61Processor::timerCallback() {
     undo_.pushSnapshot(capturePatchStateBlock(), "panel");
 }
 
+bool AlesisQs61Processor::pushUiCmd(const UiCmd& cmd) {
+    std::lock_guard<std::mutex> lock(uiCmdPushMutex_);
+    return uiCmdFifo_.push(cmd);
+}
+
+void AlesisQs61Processor::setCurrentBankAndProgram(int bankMsb, int program) {
+    const int p = std::clamp(program, 0, 127);
+    const int b = (bankMsb >= 0) ? (bankMsb & 0x7F) : -1;
+    if (b >= 0) {
+        currentBank_.store(b, std::memory_order_relaxed);
+    }
+    currentProgram_.store(p, std::memory_order_relaxed);
+
+    UiCmd cmd;
+    cmd.type = CmdType::ProgramChange;
+    cmd.arg1 = p;
+    cmd.arg2 = b;
+    if (pushUiCmd(cmd)) return;
+
+    std::lock_guard<std::mutex> lock(boardMutex_);
+    if (!board_.romLoaded) return;
+    if (b >= 0) {
+        const uint8_t bs[3] = { 0xB0u, 0x00u, static_cast<uint8_t>(b) };
+        board_.sendMidi(bs, 3);
+    }
+    const uint8_t pc[2] = { 0xC0u, static_cast<uint8_t>(p) };
+    board_.sendMidi(pc, 2);
+}
+
+void AlesisQs61Processor::setNeutralPanelControlsLocked() noexcept {
+    board_.panel.sustainPedal = false;
+    board_.panel.pitchWheel = 0.5f;
+    board_.panel.modWheel = 0.0f;
+    board_.panel.aftertouch = 0.0f;
+    board_.panel.pedal1 = 0.0f;
+}
+
+void AlesisQs61Processor::applySingleParamLocked(size_t index, float value) noexcept {
+    if (index >= kNumParams) return;
+    lastRtParams_[index] = value;
+    switch (index) {
+        case 0: board_.panel.masterVolume = value; break;
+        case 1: board_.panel.sliderA = value; break;
+        case 2: board_.panel.sliderB = value; break;
+        case 3: board_.panel.sliderC = value; break;
+        case 4: board_.panel.sliderD = value; break;
+        case 5: board_.panel.pitchWheel = value; break;
+        case 6: board_.panel.modWheel = value; break;
+        case 7: board_.panel.sustainPedal = (value >= 0.5f); break;
+        case 8: board_.fxAsic.fxWetScale = value; break;
+        default: break;
+    }
+}
+
 void AlesisQs61Processor::syncPanelFromParametersLocked() {
-    lastRtParams_[0] = apvts_.getRawParameterValue("master_vol")->load();
-    lastRtParams_[1] = apvts_.getRawParameterValue("ctrl_a")->load();
-    lastRtParams_[2] = apvts_.getRawParameterValue("ctrl_b")->load();
-    lastRtParams_[3] = apvts_.getRawParameterValue("ctrl_c")->load();
-    lastRtParams_[4] = apvts_.getRawParameterValue("ctrl_d")->load();
-    lastRtParams_[5] = apvts_.getRawParameterValue("pitch_wheel")->load();
-    lastRtParams_[6] = apvts_.getRawParameterValue("mod_wheel")->load();
-    lastRtParams_[7] = apvts_.getRawParameterValue("sustain")->load();
-    lastRtParams_[8] = apvts_.getRawParameterValue("fx_mix")->load();
-    board_.panel.masterVolume = lastRtParams_[0];
-    board_.panel.sliderA = lastRtParams_[1];
-    board_.panel.sliderB = lastRtParams_[2];
-    board_.panel.sliderC = lastRtParams_[3];
-    board_.panel.sliderD = lastRtParams_[4];
-    board_.panel.pitchWheel = lastRtParams_[5];
-    board_.panel.modWheel = lastRtParams_[6];
-    board_.panel.sustainPedal = lastRtParams_[7] >= 0.5f;
-    board_.fxAsic.fxWetScale = lastRtParams_[8];
+    dirtyParamMask_.store(0u, std::memory_order_release);
+    for (size_t i = 0; i < kNumParams; ++i) {
+        applySingleParamLocked(i, midiCc_.valueFor(rawParams_[i]));
+    }
 }
 
 void AlesisQs61Processor::syncApvtsAndMidiCcRtLocked() {
-    lastRtParams_[0] = midiCc_.valueFor("master_vol");
-    lastRtParams_[1] = midiCc_.valueFor("ctrl_a");
-    lastRtParams_[2] = midiCc_.valueFor("ctrl_b");
-    lastRtParams_[3] = midiCc_.valueFor("ctrl_c");
-    lastRtParams_[4] = midiCc_.valueFor("ctrl_d");
-    lastRtParams_[5] = midiCc_.valueFor("pitch_wheel");
-    lastRtParams_[6] = midiCc_.valueFor("mod_wheel");
-    lastRtParams_[7] = midiCc_.valueFor("sustain");
-    lastRtParams_[8] = midiCc_.valueFor("fx_mix");
-    board_.panel.masterVolume = lastRtParams_[0];
-    board_.panel.sliderA = lastRtParams_[1];
-    board_.panel.sliderB = lastRtParams_[2];
-    board_.panel.sliderC = lastRtParams_[3];
-    board_.panel.sliderD = lastRtParams_[4];
-    board_.panel.pitchWheel = lastRtParams_[5];
-    board_.panel.modWheel = lastRtParams_[6];
-    board_.panel.sustainPedal = lastRtParams_[7] >= 0.5f;
-    board_.fxAsic.fxWetScale = lastRtParams_[8];
+    syncChangedApvtsRtLocked();
 }
 
 void AlesisQs61Processor::syncChangedApvtsRtLocked() {
-    for (size_t i = 0; i < 9; ++i) {
-        const float v = midiCc_.valueFor(kParamIds[i]);
-        if (std::fabs(v - lastRtParams_[i]) <= 1e-6f) continue;
-        lastRtParams_[i] = v;
-        switch (i) {
-            case 0: board_.panel.masterVolume = v; break;
-            case 1: board_.panel.sliderA = v; break;
-            case 2: board_.panel.sliderB = v; break;
-            case 3: board_.panel.sliderC = v; break;
-            case 4: board_.panel.sliderD = v; break;
-            case 5: board_.panel.pitchWheel = v; break;
-            case 6: board_.panel.modWheel = v; break;
-            case 7: board_.panel.sustainPedal = (v >= 0.5f); break;
-            case 8: board_.fxAsic.fxWetScale = v; break;
-            default: break;
+    constexpr uint32_t kBootCalMask = (1u << 5) | (1u << 6) | (1u << 7);
+    const uint32_t bootProtected = (postBootSyncFrames_ > 0) ? kBootCalMask : 0u;
+    const uint32_t actionable = dirtyParamMask_.load(std::memory_order_acquire) & ~bootProtected;
+    if (actionable != 0u) {
+        dirtyParamMask_.fetch_and(~actionable, std::memory_order_acq_rel);
+    }
+    for (size_t i = 0; i < kNumParams; ++i) {
+        const uint32_t bit = 1u << static_cast<unsigned>(i);
+        if ((bootProtected & bit) != 0u) continue;
+        const float v = midiCc_.valueFor(rawParams_[i]);
+        if ((actionable & bit) != 0u || std::fabs(v - lastRtParams_[i]) > 1e-6f) {
+            applySingleParamLocked(i, v);
         }
     }
 }
 
-void AlesisQs61Processor::parameterChanged(const juce::String& /*parameterID*/, float /*newValue*/) {
+void AlesisQs61Processor::parameterChanged(const juce::String& parameterID, float newValue) {
     if (restoringState_.load(std::memory_order_relaxed)) return;
     patchDirty_.store(true, std::memory_order_relaxed);
+    const int idx = paramIndexForId(parameterID);
+    if (idx < 0) return;
+    const size_t uidx = static_cast<size_t>(idx);
+    // Clear any CC override before publishing dirty bit: APVTS's adapter listener runs before MidiCcMapping's.
+    midiCc_.clearOverride(kParamIds[uidx]);
+    const uint32_t bit = 1u << static_cast<unsigned>(idx);
+    dirtyParamMask_.fetch_or(bit, std::memory_order_release);
+
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
     if (!lock.owns_lock()) return;
-    syncPanelFromParametersLocked();
+    if (postBootSyncFrames_ > 0 && idx >= 5 && idx <= 7) return;
+    dirtyParamMask_.fetch_and(~bit, std::memory_order_acq_rel);
+    const float latest = rawParams_[uidx] ? rawParams_[uidx]->load(std::memory_order_relaxed) : newValue;
+    applySingleParamLocked(uidx, latest);
     publishUiSnapshotLocked();
 }
 
-bool AlesisQs61Processor::extractRomBytes(const juce::File& file, std::vector<uint8_t>& out, size_t minSize, juce::String& outName) {
-    if (!file.existsAsFile()) return false;
+void AlesisQs61Processor::clearChannelNotesLocked(uint8_t ch0) noexcept {
+    if (ch0 >= 16u) return;
+    heldMappedNote_[ch0].fill(-1);
+    size_t write = 0;
+    for (size_t i = 0; i < activeNoteCount_; ++i) {
+        if (activeNotes_[i].channel != ch0) {
+            activeNotes_[write++] = activeNotes_[i];
+        }
+    }
+    activeNoteCount_ = write;
+    const uint16_t keepMask = static_cast<uint16_t>(~(1u << ch0));
+    for (size_t k = 0; k < 61u; ++k) {
+        midiKeyChanMask_[k] &= keepMask;
+        midiKeys_[k] = (midiKeyChanMask_[k] != 0u);
+    }
+}
+
+void AlesisQs61Processor::clearAllNotesLocked() noexcept {
+    for (auto& ch : heldMappedNote_) ch.fill(-1);
+    activeNoteCount_ = 0;
+    midiKeyChanMask_.fill(0u);
+    midiKeys_.fill(false);
+    uiKeys_.fill(false);
+    for (auto& tn : timedNoteOffs_) tn.active = false;
+}
+
+void AlesisQs61Processor::silenceVoicesLocked() noexcept {
+    board_.sgAsic.gateMasks.fill(0u);
+    for (auto& v : board_.sgAsic.voices) {
+        v.active = false;
+        v.ampTarget = 0u;
+        v.ampCur = 0.0f;
+        v.filterZ1 = 0.0f;
+        v.lastSample = 0.0f;
+    }
+    board_.fxAsic.clearAudioState();
+    postFx_.reset();
+    safetyLimiter_.reset();
+}
+
+void AlesisQs61Processor::sendMidiIfLoadedLocked(const uint8_t* bytes, size_t len) {
+    if (board_.romLoaded && bytes != nullptr && len > 0u) {
+        board_.sendMidi(bytes, len);
+    }
+}
+
+void AlesisQs61Processor::sendAllChannelsPanicLocked() {
+    if (!board_.romLoaded) return;
+    uint8_t panicBytes[16 * 6];
+    size_t pos = 0;
+    for (uint8_t ch = 0; ch < 16u; ++ch) {
+        const uint8_t status = static_cast<uint8_t>(0xB0u | ch);
+        panicBytes[pos++] = status; panicBytes[pos++] = 64u;  panicBytes[pos++] = 0u;
+        panicBytes[pos++] = status; panicBytes[pos++] = 123u; panicBytes[pos++] = 0u;
+    }
+    board_.sendMidi(panicBytes, pos);
+}
+
+void AlesisQs61Processor::resetBoardRuntimeStateLocked(bool resetProgram) noexcept {
+    for (auto& tb : timedButtons_) tb.active = false;
+    clearAllNotesLocked();
+    pendingBankMsb_ = -1;
+    postBootSyncFrames_ = 0;
+    if (resetProgram) {
+        currentBank_.store(1, std::memory_order_relaxed);
+        currentProgram_.store(0, std::memory_order_relaxed);
+    }
+    resamp_.resetState();
+    postFx_.reset();
+    safetyLimiter_.reset();
+    clearPendingMidi_.store(true, std::memory_order_release);
+}
+
+bool AlesisQs61Processor::isSampleRomArchive(const juce::File& file) {
+    if (!file.existsAsFile() || !file.hasFileExtension(".zip")) return false;
+    juce::ZipFile zip(file);
+    for (int i = 0; i < zip.getNumEntries(); ++i) {
+        const auto* entry = zip.getEntry(i);
+        if (!entry || entry->filename.endsWithChar('/') || entry->filename.endsWithChar('\\')) continue;
+        if (entry->filename.startsWith("__MACOSX/")) continue;
+        if (hasRomExtension(entry->filename) && entry->uncompressedSize >= kSampleRomArchiveThreshold) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AlesisQs61Processor::extractRomBytes(const juce::File& file, std::vector<uint8_t>& out,
+                                          size_t minSize, juce::String& outName, size_t maxSize) {
+    if (!file.existsAsFile() || minSize > maxSize) return false;
 
     if (file.hasFileExtension(".zip")) {
         juce::ZipFile zip(file);
+        constexpr size_t kHardReadCap = 0x8000000u; // 128 MB cap against spoofed zip headers
+        const size_t readCap = std::min(maxSize, kHardReadCap);
         for (int i = 0; i < zip.getNumEntries(); ++i) {
             const auto* entry = zip.getEntry(i);
             if (!entry || entry->filename.endsWithChar('/') || entry->filename.endsWithChar('\\')) continue;
-            const auto nameLower = entry->filename.toLowerCase();
-            if (nameLower.endsWith(".bin") || nameLower.endsWith(".rom") || nameLower.endsWith(".img") || entry->uncompressedSize >= static_cast<int64_t>(minSize)) {
-                std::unique_ptr<juce::InputStream> stream(zip.createStreamForEntry(i));
-                if (!stream) continue;
-                juce::MemoryBlock mb;
-                stream->readIntoMemoryBlock(mb);
-                if (mb.getSize() >= minSize) {
-                    out.resize(mb.getSize());
-                    std::memcpy(out.data(), mb.getData(), mb.getSize());
-                    outName = juce::File::createFileWithoutCheckingPath(entry->filename).getFileName();
-                    return true;
+            if (entry->filename.startsWith("__MACOSX/")) continue;
+            if (!hasRomExtension(entry->filename) || entry->uncompressedSize < 0) continue;
+            const uint64_t declaredSize = static_cast<uint64_t>(entry->uncompressedSize);
+            if (declaredSize < static_cast<uint64_t>(minSize) || declaredSize > static_cast<uint64_t>(maxSize)) {
+                continue;
+            }
+            std::unique_ptr<juce::InputStream> stream(zip.createStreamForEntry(i));
+            if (!stream) continue;
+            std::vector<uint8_t> tmp;
+            tmp.reserve(static_cast<size_t>(std::min<uint64_t>(declaredSize, readCap)));
+            std::array<uint8_t, 16384> chunk{};
+            bool tooLarge = false;
+            for (;;) {
+                const int n = stream->read(chunk.data(), static_cast<int>(chunk.size()));
+                if (n <= 0) break;
+                if (tmp.size() + static_cast<size_t>(n) > readCap) {
+                    tooLarge = true;
+                    break;
                 }
+                tmp.insert(tmp.end(), chunk.begin(), chunk.begin() + n);
+            }
+            if (!tooLarge && tmp.size() >= minSize && tmp.size() <= maxSize) {
+                out = std::move(tmp);
+                outName = juce::File::createFileWithoutCheckingPath(entry->filename).getFileName();
+                return true;
             }
         }
         return false;
     }
 
+    const int64_t fileSize = file.getSize();
+    if (fileSize < 0 || static_cast<uint64_t>(fileSize) < static_cast<uint64_t>(minSize)
+        || static_cast<uint64_t>(fileSize) > static_cast<uint64_t>(maxSize)) {
+        return false;
+    }
     juce::MemoryBlock mb;
-    if (!file.loadFileAsData(mb) || mb.getSize() < minSize) return false;
+    if (!file.loadFileAsData(mb) || mb.getSize() < minSize || mb.getSize() > maxSize) return false;
     out.resize(mb.getSize());
-    std::memcpy(out.data(), mb.getData(), mb.getSize());
+    if (mb.getSize() > 0) std::memcpy(out.data(), mb.getData(), mb.getSize());
     outName = file.getFileName();
     return true;
 }
 
 void AlesisQs61Processor::saveRememberedPaths() {
+    std::string fwPath, sromPath, qcardPath;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        fwPath = romFilePath_;
+        sromPath = sromFilePath_;
+        qcardPath = qcardFilePath_;
+    }
     juce::PropertiesFile props(makeSettingsOptions());
-    if (!romFilePath_.empty()) props.setValue("firmwareRomPath", juce::String(romFilePath_));
-    if (!sromFilePath_.empty()) props.setValue("sampleRomPath", juce::String(sromFilePath_));
-    if (!qcardFilePath_.empty()) props.setValue("qcardRomPath", juce::String(qcardFilePath_));
+    if (!fwPath.empty()) props.setValue("firmwareRomPath", juce::String(fwPath));
+    if (!sromPath.empty()) props.setValue("sampleRomPath", juce::String(sromPath));
+    if (!qcardPath.empty()) props.setValue("qcardRomPath", juce::String(qcardPath));
     props.saveIfNeeded();
 }
 
@@ -300,58 +754,93 @@ void AlesisQs61Processor::loadRememberedPaths(juce::File& outFw, juce::File& out
 bool AlesisQs61Processor::loadFirmwareFile(const juce::File& file, bool preserveSram) {
     std::vector<uint8_t> bytes;
     juce::String innerName;
-    if (!extractRomBytes(file, bytes, 0x40000, innerName)) {
+    if (!extractRomBytes(file, bytes, kFirmwareMinBytes, innerName, kFirmwareMaxBytes)) {
         return false;
     }
 
+    const std::string sha256 = suite::sha256Hex(bytes.data(), bytes.size());
+    const std::string crc32Hex = juce::String::formatted("0x%08X", suite::crc32(bytes.data(), bytes.size())).toStdString();
     diskReloadCount_.fetch_add(1, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    auto info = board_.loadRom(bytes.data(), bytes.size(), preserveSram);
-    if (!info.ok) return false;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        const auto info = board_.loadRom(bytes.data(), bytes.size(), preserveSram);
+        if (!info.ok) return false;
 
-    syncPanelFromParametersLocked();
-    board_.runMs(1100.0);
-    board_.soundRom.prewarmCorePianoZones();
+        if (cachedSromBytes_ && !cachedSromBytes_->empty() && !sromEndiannessVerified_) {
+            const bool detectedLe = detectSampleRomLittleEndian(board_.rom.data(), board_.rom.size(),
+                                                                cachedSromBytes_->data(), cachedSromBytes_->size());
+            sromEndiannessVerified_ = true;
+            if (detectedLe != cachedSromLittleEndian_) {
+                cachedSromLittleEndian_ = detectedLe;
+                board_.loadSampleRom(cachedSromBytes_->data(), cachedSromBytes_->size(), detectedLe);
+            }
+        }
 
-    if (!preserveSram) {
-        board_.setButton(qs61::ButtonId::NUM_0, true);
-        board_.runMs(70.0);
-        board_.setButton(qs61::ButtonId::NUM_0, false);
-        board_.runMs(120.0);
+        resetBoardRuntimeStateLocked(!preserveSram);
+        setNeutralPanelControlsLocked();
+        board_.runBootWithNeutralPanel(1100.0);
+        board_.soundRom.prewarmCorePianoZones();
+
+        if (!preserveSram) {
+            board_.setButton(qs61::ButtonId::NUM_0, true);
+            board_.runMs(70.0);
+            board_.setButton(qs61::ButtonId::NUM_0, false);
+            board_.runMs(120.0);
+        }
+        syncPanelFromParametersLocked();
+
+        romFilePath_ = file.getFullPathName().toStdString();
+        romFileName_ = innerName.toStdString();
+        romSha256_ = sha256;
+        romCrc32_ = crc32Hex;
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "H8/510 OK | ROM %04X | %s",
+            info.checksum, board_.soundRom.hasExternalRom() ? "16MB SROM" : "VIRTUAL SROM");
+        statusText_ = buf;
+        publishUiSnapshotLocked();
     }
-
-    romFilePath_ = file.getFullPathName().toStdString();
-    romFileName_ = innerName.toStdString();
-    romSha256_ = suite::sha256Hex(bytes.data(), bytes.size());
-    romCrc32_ = juce::String::formatted("0x%08X", suite::crc32(bytes.data(), bytes.size())).toStdString();
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "H8/510 OK | ROM %04X | %s",
-        info.checksum, board_.soundRom.hasExternalRom() ? "16MB SROM" : "VIRTUAL SROM");
-    statusText_ = buf;
     saveRememberedPaths();
-    publishUiSnapshotLocked();
+    rebuildPatchManagerBanks();
     return true;
+}
+
+void AlesisQs61Processor::installExternalSampleRomLocked(std::shared_ptr<const std::vector<uint8_t>> sharedBytes) {
+    const bool verified = board_.romLoaded;
+    const bool littleEndian = verified && detectSampleRomLittleEndian(
+        board_.rom.data(), board_.rom.size(), sharedBytes->data(), sharedBytes->size());
+    board_.loadSampleRom(sharedBytes->data(), sharedBytes->size(), littleEndian);
+    cachedSromBytes_ = std::move(sharedBytes);
+    cachedSromLittleEndian_ = littleEndian;
+    sromEndiannessVerified_ = verified;
+    if (!board_.romLoaded) return;
+    resetBoardRuntimeStateLocked(false);
+    setNeutralPanelControlsLocked();
+    board_.resetForBoot(true, 600.0);
+    syncPanelFromParametersLocked();
 }
 
 bool AlesisQs61Processor::loadSampleRomFile(const juce::File& file) {
     std::vector<uint8_t> bytes;
     juce::String innerName;
-    if (!extractRomBytes(file, bytes, 0x100000, innerName)) {
+    if (!extractRomBytes(file, bytes, kSampleRomMinBytes, innerName, kSampleRomMaxBytes)) {
         return false;
     }
 
+    auto sharedBytes = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
     diskReloadCount_.fetch_add(1, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    board_.loadSampleRom(bytes.data(), bytes.size(), false);
-    sromFilePath_ = file.getFullPathName().toStdString();
-    sromFileName_ = innerName.toStdString();
-    if (board_.romLoaded) {
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "H8/510 OK | ROM %04X | 16MB SROM", board_.romChecksum);
-        statusText_ = buf;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        installExternalSampleRomLocked(std::move(sharedBytes));
+        sromFilePath_ = file.getFullPathName().toStdString();
+        sromFileName_ = innerName.toStdString();
+        if (board_.romLoaded) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "H8/510 OK | ROM %04X | 16MB SROM", board_.romChecksum);
+            statusText_ = buf;
+        }
+        publishUiSnapshotLocked();
     }
     saveRememberedPaths();
-    publishUiSnapshotLocked();
     return true;
 }
 
@@ -360,17 +849,27 @@ bool AlesisQs61Processor::loadQCardFile(const juce::File& file) {
     if (file.hasFileExtension(".syx")) return importPatchFile(file);
     std::vector<uint8_t> bytes;
     juce::String innerName;
-    if (extractRomBytes(file, bytes, 0x100000, innerName)) {
+    if (!extractRomBytes(file, bytes, kSampleRomMinBytes, innerName, kSampleRomMaxBytes)) {
+        return false;
+    }
+
+    auto sharedBytes = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
+    {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        board_.loadSampleRom(bytes.data(), bytes.size(), false);
+        // Stage 3 adds dedicated Qs61Board::loadQCard (PCMCIA slot A/B + .sf2) without replacing internal SROM.
+        if (board_.soundRom.hasExternalRom() || !sromFilePath_.empty()) {
+            statusText_ = "QCard slot pending: keeping internal 16MB SROM";
+            publishUiSnapshotLocked();
+            return false;
+        }
+        installExternalSampleRomLocked(std::move(sharedBytes));
         qcardFilePath_ = file.getFullPathName().toStdString();
         qcardFileName_ = innerName.toStdString();
-        saveRememberedPaths();
         publishUiSnapshotLocked();
-        rebuildPatchManagerBanks();
-        return true;
     }
-    return false;
+    saveRememberedPaths();
+    rebuildPatchManagerBanks();
+    return true;
 }
 
 void AlesisQs61Processor::autoDiscoverRoms() {
@@ -432,14 +931,14 @@ void AlesisQs61Processor::prepareToPlay(double sampleRate, int samplesPerBlock) 
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         hostSampleRate_ = (sampleRate > 8000.0) ? sampleRate : 48000.0;
-        resampPhase_ = 0.0;
-        histL_.fill(0.0f);
-        histR_.fill(0.0f);
-        dryHistL_.fill(0.0f);
-        dryHistR_.fill(0.0f);
-        wetHistL_.fill(0.0f);
-        wetHistR_.fill(0.0f);
-        const size_t max48k = static_cast<size_t>(std::ceil(static_cast<double>(std::max(samplesPerBlock, 1024)) * (48000.0 / hostSampleRate_))) + 128;
+        const int quality = isNonRealtime() ? extSettings_.rt.offlineQuality : extSettings_.rt.realtimeQuality;
+        const double srcRate = board_.nativeSampleRateHz();
+        resamp_.buildKernel(srcRate, hostSampleRate_, PolyphaseResampler::tapsForQuality(quality));
+        resamp_.resetState();
+        wasResampBypassed_ = std::fabs(hostSampleRate_ - srcRate) < 1.0 && extSettings_.rt.vintageDrift <= 0.001f;
+        const size_t max48k = static_cast<size_t>(std::ceil(static_cast<double>(std::max(samplesPerBlock, 1024))
+                                                            * (56000.0 / hostSampleRate_)))
+                            + static_cast<size_t>(PolyphaseResampler::kMaxTaps) + 64u;
         buf48L_.assign(max48k, 0.0f);
         buf48R_.assign(max48k, 0.0f);
         dry48L_.assign(max48k, 0.0f);
@@ -447,8 +946,13 @@ void AlesisQs61Processor::prepareToPlay(double sampleRate, int samplesPerBlock) 
         wet48L_.assign(max48k, 0.0f);
         wet48R_.assign(max48k, 0.0f);
         monoScratchR_.assign(static_cast<size_t>(std::max(samplesPerBlock, 4096)), 0.0f);
-        midiOutFramer_.reset();
+        midiOutFramer_->reset();
+        clearPendingMidi_.store(true, std::memory_order_release);
+        postFx_.prepare(hostSampleRate_);
+        wasPostFxEnabled_ = extSettings_.rt.postFx.enabled;
         safetyLimiter_.prepare(hostSampleRate_);
+        auxGainSmoothCoeff_ = static_cast<float>(std::exp(-1.0 / std::max(1.0, hostSampleRate_ * 0.004)));
+        auxMasterGainSmooth_ = masterDbToLinear(extSettings_.rt.masterVolumeDb);
         const auto limMode = suite::SafetyLimiter::effectiveMode(extSettings_.rt.limiterMode, extSettings_.rt.zeroLatencyMode);
         safetyLimiter_.setMode(limMode);
         latency = suite::SafetyLimiter::latencyForMode(limMode);
@@ -472,19 +976,17 @@ void AlesisQs61Processor::releaseResources() {}
 
 void AlesisQs61Processor::reset() {
     std::lock_guard<std::mutex> lock(boardMutex_);
-    for (auto& tn : timedNoteOffs_) tn.active = false;
-    uiKeys_.fill(false);
-    midiKeys_.fill(false);
+    clearAllNotesLocked();
+    pendingBankMsb_ = -1;
+    clearPendingMidi_.store(true, std::memory_order_release);
     midiCc_.clearPerformance();
-    histL_.fill(0.0f);
-    histR_.fill(0.0f);
-    resampPhase_ = 0.0;
+    resamp_.resetState();
+    board_.keyscan.reset();
     board_.fxAsic.clearAudioState();
+    postFx_.reset();
     safetyLimiter_.reset();
-    if (board_.romLoaded) {
-        const uint8_t panicBytes[9] = { 0xB0, 64, 0, 0xB0, 120, 0, 0xB0, 123, 0 };
-        board_.sendMidi(panicBytes, 9);
-    }
+    auxMasterGainSmooth_ = masterDbToLinear(extSettings_.rt.masterVolumeDb);
+    sendAllChannelsPanicLocked();
 }
 
 bool AlesisQs61Processor::isBusesLayoutSupported(const BusesLayout& layouts) const {
@@ -550,43 +1052,88 @@ void AlesisQs61Processor::drainUiCommandsLocked() {
                 break;
             case CmdType::ProgramChange: {
                 const int p = std::clamp(cmd.arg1, 0, 127);
-                currentProgram_.store(p, std::memory_order_relaxed);
-                midiCc_.clearPerformance();
-                if (board_.romLoaded) {
-                    const uint8_t msg[2] = { 0xC0, static_cast<uint8_t>(p) };
-                    board_.sendMidi(msg, 2);
+                const int b = (cmd.arg2 >= 0) ? (cmd.arg2 & 0x7F) : -1;
+                if (b >= 0) {
+                    currentBank_.store(b, std::memory_order_relaxed);
                 }
+                currentProgram_.store(p, std::memory_order_relaxed);
+                pendingBankMsb_ = -1;
+                midiCc_.clearPerformance();
+                if (b >= 0) {
+                    const uint8_t bs[3] = { 0xB0u, 0x00u, static_cast<uint8_t>(b) };
+                    sendMidiIfLoadedLocked(bs, 3);
+                }
+                const uint8_t pc[2] = { 0xC0u, static_cast<uint8_t>(p) };
+                sendMidiIfLoadedLocked(pc, 2);
                 break;
             }
             case CmdType::ResetBoard: {
-                // Non-blocking fallback only (uiReset executes full boot off the audio thread)
-                for (auto& tb : timedButtons_) tb.active = false;
-                for (auto& tn : timedNoteOffs_) tn.active = false;
-                uiKeys_.fill(false);
-                midiKeys_.fill(false);
-                board_.reset(cmd.arg1 == 0);
+                // Non-blocking fallback only (uiReset executes full boot off the audio thread).
+                // Keep panel controls neutral while firmware runs boot calibration.
+                const bool cold = (cmd.arg1 != 0);
+                resetBoardRuntimeStateLocked(cold);
+                setNeutralPanelControlsLocked();
+                board_.reset(!cold);
+                if (board_.romLoaded) {
+                    postBootSyncFrames_ = static_cast<int>(std::lround(board_.nativeSampleRateHz() * 1.1));
+                    break;
+                }
                 syncPanelFromParametersLocked();
                 break;
             }
             case CmdType::Panic: {
-                for (auto& tn : timedNoteOffs_) tn.active = false;
-                uiKeys_.fill(false);
-                midiKeys_.fill(false);
+                clearAllNotesLocked();
+                pendingBankMsb_ = -1;
+                board_.panel.sustainPedal = false;
+                board_.keyscan.reset();
                 midiCc_.clearPerformance();
-                if (board_.romLoaded) {
-                    const uint8_t panicBytes[6] = { 0xB0, 120, 0, 0xB0, 123, 0 };
-                    board_.sendMidi(panicBytes, 6);
-                }
+                silenceVoicesLocked();
+                sendAllChannelsPanicLocked();
                 break;
             }
         }
     }
 }
 
-void AlesisQs61Processor::pumpScheduledEventsLocked(int num48kFrames) {
+void AlesisQs61Processor::queuePendingMidi(const juce::MidiBuffer& midiMessages) noexcept {
+    constexpr size_t kReserveForShort = 256u;
+    constexpr size_t kUsable = kPendingMidiFifoCap - 1u;
+    for (const auto meta : midiMessages) {
+        const uint8_t* raw = meta.data;
+        const int sz = meta.numBytes;
+        if (!raw || sz <= 0) continue;
+        const size_t len = static_cast<size_t>(sz);
+        const size_t used = pendingMidiFifo_->sizeApprox();
+        if (used >= kUsable) return;
+        const size_t freeBytes = kUsable - used;
+        const size_t needed = (len > 3u) ? (len + kReserveForShort) : len;
+        if (needed > freeBytes) continue;
+        for (size_t i = 0; i < len; ++i) {
+            pendingMidiFifo_->push(raw[i]);
+        }
+    }
+}
+
+void AlesisQs61Processor::drainPendingMidiLocked(const suite::RtSettings& rt) {
+    uint8_t byte = 0;
+    while (pendingMidiFifo_->pop(byte)) {
+        pendingMidiInFramer_->pushByte(byte, 0, [this, &rt](const uint8_t* raw, int len, int) noexcept {
+            handleRawMidiEventLocked(raw, len, rt);
+        });
+    }
+}
+
+void AlesisQs61Processor::pumpScheduledEventsLocked(int numNativeFrames) {
+    if (postBootSyncFrames_ > 0) {
+        postBootSyncFrames_ -= numNativeFrames;
+        if (postBootSyncFrames_ <= 0) {
+            postBootSyncFrames_ = 0;
+            syncPanelFromParametersLocked();
+        }
+    }
     for (auto& tb : timedButtons_) {
         if (!tb.active) continue;
-        tb.remaining48k -= num48kFrames;
+        tb.remaining48k -= numNativeFrames;
         if (tb.remaining48k <= 0) {
             board_.setButton(tb.id, false);
             tb.active = false;
@@ -594,7 +1141,7 @@ void AlesisQs61Processor::pumpScheduledEventsLocked(int num48kFrames) {
     }
     for (auto& tn : timedNoteOffs_) {
         if (!tn.active) continue;
-        tn.remaining48k -= num48kFrames;
+        tn.remaining48k -= numNativeFrames;
         if (tn.remaining48k <= 0) {
             board_.keyUp(tn.midiNote, 64);
             const int k = tn.midiNote - 36;
@@ -604,130 +1151,365 @@ void AlesisQs61Processor::pumpScheduledEventsLocked(int num48kFrames) {
     }
 }
 
-void AlesisQs61Processor::handleMidiEventLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt) {
-    if (!msg.isSysEx() && msg.getChannel() > 0 && rt.midiChannelFilter > 0 && msg.getChannel() != rt.midiChannelFilter) {
+size_t AlesisQs61Processor::pickVoiceStealVictimLocked(uint8_t ch0, suite::VoiceStealPriority mode) const noexcept {
+    size_t victimIdx = activeNoteCount_;
+    for (size_t i = 0; i < activeNoteCount_; ++i) {
+        const auto& cand = activeNotes_[i];
+        if (cand.channel != ch0) continue;
+        if (victimIdx == activeNoteCount_) { victimIdx = i; continue; }
+        const auto& best = activeNotes_[victimIdx];
+        bool better = (cand.seq < best.seq);
+        if (mode == suite::VoiceStealPriority::Quietest) {
+            better = (cand.velocity < best.velocity) || (cand.velocity == best.velocity && cand.seq < best.seq);
+        } else if (mode == suite::VoiceStealPriority::Lowest) {
+            better = (cand.mappedNote < best.mappedNote) || (cand.mappedNote == best.mappedNote && cand.seq < best.seq);
+        } else if (mode == suite::VoiceStealPriority::Highest) {
+            better = (cand.mappedNote > best.mappedNote) || (cand.mappedNote == best.mappedNote && cand.seq < best.seq);
+        }
+        if (better) victimIdx = i;
+    }
+    return victimIdx;
+}
+
+void AlesisQs61Processor::handleNoteOnLocked(uint8_t ch0, int rawNote, int velocity, const suite::RtSettings& rt) {
+    if (ch0 >= 16u || rawNote < 0 || rawNote > 127) return;
+    const int mapped = suite::applyScaleLock(rawNote, rt.scaleLockRoot,
+                                             static_cast<suite::ScaleLockType>(rt.scaleLockType));
+    const int shapedVel = suite::shapeVelocity127(velocity, rt.velocityCurve);
+    if (shapedVel <= 0) return;
+
+    if (heldMappedNote_[ch0][static_cast<size_t>(rawNote)] >= 0) {
+        handleNoteOffLocked(ch0, rawNote, 0, rt);
+    }
+
+    if (rt.polyphonyLimit > 0) {
+        const size_t limit = static_cast<size_t>(rt.polyphonyLimit);
+        size_t chanCount = 0;
+        size_t firstOnChan = activeNoteCount_;
+        for (size_t i = 0; i < activeNoteCount_; ++i) {
+            if (activeNotes_[i].channel != ch0) continue;
+            if (firstOnChan == activeNoteCount_) firstOnChan = i;
+            ++chanCount;
+        }
+        if (limit == 1u && chanCount >= 1u) {
+            const auto& cur = activeNotes_[firstOnChan];
+            if (rt.notePriority == static_cast<int>(suite::NotePriorityMode::Low) && mapped > cur.mappedNote) return;
+            if (rt.notePriority == static_cast<int>(suite::NotePriorityMode::High) && mapped < cur.mappedNote) return;
+        }
+        const auto stealMode = static_cast<suite::VoiceStealPriority>(std::clamp(rt.voiceStealPriority, 0, 3));
+        while (chanCount >= limit) {
+            const size_t victimIdx = pickVoiceStealVictimLocked(ch0, stealMode);
+            if (victimIdx == activeNoteCount_) break;
+            handleNoteOffLocked(ch0, activeNotes_[victimIdx].rawNote, 0, rt);
+            --chanCount;
+        }
+    }
+
+    heldMappedNote_[ch0][static_cast<size_t>(rawNote)] = static_cast<int8_t>(mapped);
+    if (activeNoteCount_ < kMaxTrackedNotes) {
+        activeNotes_[activeNoteCount_++] = ActiveNote{
+            ch0,
+            static_cast<uint8_t>(rawNote),
+            static_cast<uint8_t>(mapped),
+            static_cast<uint8_t>(shapedVel),
+            ++noteSeq_
+        };
+    }
+    const int k = mapped - 36;
+    if (k >= 0 && k < 61) {
+        midiKeyChanMask_[static_cast<size_t>(k)] |= static_cast<uint16_t>(1u << ch0);
+        midiKeys_[static_cast<size_t>(k)] = true;
+    }
+    const uint8_t nb[3] = {
+        static_cast<uint8_t>(0x90u | ch0),
+        static_cast<uint8_t>(mapped & 0x7F),
+        static_cast<uint8_t>(shapedVel & 0x7F)
+    };
+    sendMidiIfLoadedLocked(nb, 3);
+}
+
+void AlesisQs61Processor::handleNoteOffLocked(uint8_t ch0, int rawNote, int relVel, const suite::RtSettings& rt) {
+    if (ch0 >= 16u || rawNote < 0 || rawNote > 127) return;
+    const int8_t tracked = heldMappedNote_[ch0][static_cast<size_t>(rawNote)];
+    const int mapped = (tracked >= 0)
+                     ? static_cast<int>(tracked)
+                     : suite::applyScaleLock(rawNote, rt.scaleLockRoot,
+                                             static_cast<suite::ScaleLockType>(rt.scaleLockType));
+    heldMappedNote_[ch0][static_cast<size_t>(rawNote)] = -1;
+
+    size_t write = 0;
+    bool stillHeld = false;
+    for (size_t i = 0; i < activeNoteCount_; ++i) {
+        const auto& n = activeNotes_[i];
+        if (n.channel == ch0 && n.rawNote == static_cast<uint8_t>(rawNote)) continue;
+        if (n.channel == ch0 && n.mappedNote == static_cast<uint8_t>(mapped)) stillHeld = true;
+        activeNotes_[write++] = n;
+    }
+    activeNoteCount_ = write;
+    if (stillHeld) return;
+
+    const int k = mapped - 36;
+    if (k >= 0 && k < 61) {
+        midiKeyChanMask_[static_cast<size_t>(k)] &= static_cast<uint16_t>(~(1u << ch0));
+        midiKeys_[static_cast<size_t>(k)] = (midiKeyChanMask_[static_cast<size_t>(k)] != 0u);
+    }
+    const uint8_t nb[3] = {
+        static_cast<uint8_t>(0x80u | ch0),
+        static_cast<uint8_t>(mapped & 0x7F),
+        static_cast<uint8_t>(relVel & 0x7F)
+    };
+    sendMidiIfLoadedLocked(nb, 3);
+}
+
+void AlesisQs61Processor::handleRawMidiEventLocked(const uint8_t* raw, int sz, const suite::RtSettings& rt) {
+    if (!raw || sz <= 0) return;
+    const uint8_t status = raw[0];
+    if (status < 0x80u) return;
+    if (status >= 0xF0u) {
+        sendMidiIfLoadedLocked(raw, static_cast<size_t>(sz));
         return;
     }
 
-    if (msg.isProgramChange()) {
-        if (rt.ignoreProgramChange) return;
-        currentProgram_.store(msg.getProgramChangeNumber() & 0x7F, std::memory_order_relaxed);
-        midiCc_.clearPerformance();
+    const uint8_t type = status & 0xF0u;
+    const uint8_t ch0 = status & 0x0Fu;
+    const int ch1 = static_cast<int>(ch0) + 1;
+    if (!rt.mpeEnabled && rt.midiChannelFilter > 0 && ch1 != rt.midiChannelFilter) {
+        return;
     }
 
-    if (msg.isController()) {
-        const int cc = msg.getControllerNumber();
-        const int val = msg.getControllerValue();
+    const int minLen = (type == 0xC0u || type == 0xD0u) ? 2 : 3;
+    if (sz < minLen) return;
+
+    if (type == 0xC0u) {
+        if (rt.ignoreProgramChange) return;
+        if (isPrimaryProgramChannel(ch1, rt)) {
+            if (pendingBankMsb_ >= 0) {
+                currentBank_.store(pendingBankMsb_, std::memory_order_relaxed);
+                pendingBankMsb_ = -1;
+            }
+            currentProgram_.store(raw[1] & 0x7F, std::memory_order_relaxed);
+            midiCc_.clearPerformance();
+        }
+        sendMidiIfLoadedLocked(raw, 2);
+        return;
+    }
+
+    if (type == 0xB0u) {
+        const int cc = raw[1] & 0x7F;
+        const int val = raw[2] & 0x7F;
         if (cc == 120 || cc == 123) {
-            midiKeys_.fill(false);
-            uiKeys_.fill(false);
-            if (cc == 120) safetyLimiter_.reset();
-            const uint8_t b[3] = { static_cast<uint8_t>(0xB0 | ((msg.getChannel() - 1) & 0x0F)), static_cast<uint8_t>(cc), 0 };
-            board_.sendMidi(b, 3);
+            clearChannelNotesLocked(ch0);
+            if (cc == 120) {
+                safetyLimiter_.reset();
+                const bool uiHeld = std::any_of(uiKeys_.begin(), uiKeys_.end(), [](bool v) { return v; });
+                if (activeNoteCount_ == 0u && !uiHeld) {
+                    silenceVoicesLocked();
+                }
+            }
+            // Firmware 0x00178D ignores CC 120 and handles CC >= 123, so always forward CC 123.
+            const uint8_t allOff[3] = { static_cast<uint8_t>(0xB0u | ch0), 123u, 0u };
+            sendMidiIfLoadedLocked(allOff, 3);
             return;
         }
         if (cc == 121) {
-            board_.panel.pitchWheel = 0.5f;
-            board_.panel.modWheel = 0.0f;
-            board_.panel.sustainPedal = false;
             midiCc_.clearPerformance();
-            const uint8_t b[3] = { static_cast<uint8_t>(0xB0 | ((msg.getChannel() - 1) & 0x0F)), 121, 0 };
-            board_.sendMidi(b, 3);
+            const uint8_t rac[3] = { static_cast<uint8_t>(0xB0u | ch0), 121u, 0u };
+            sendMidiIfLoadedLocked(rac, 3);
             return;
         }
-        const bool consumed = midiCc_.applyCc(cc, val);
-        if (consumed) {
+        if (midiCc_.applyCc(cc, val)) {
             syncApvtsAndMidiCcRtLocked();
             return;
         }
-        const float norm = static_cast<float>(val) / 127.0f;
-        if (cc == 1 && !midiCc_.isLocked("mod_wheel")) board_.panel.modWheel = norm;
-        else if (cc == 64 && !midiCc_.isLocked("sustain")) {
+        if (cc == 0 && isPrimaryProgramChannel(ch1, rt)) {
+            pendingBankMsb_ = val;
+        }
+        if (cc == 1 && midiCc_.isLocked("mod_wheel")) return;
+        if (cc == 12 && midiCc_.isLocked("ctrl_a")) return;
+        if (cc == 13 && midiCc_.isLocked("ctrl_b")) return;
+        if (cc == 91 && midiCc_.isLocked("ctrl_c")) return;
+        if (cc == 93 && midiCc_.isLocked("ctrl_d")) return;
+        if (cc == 64) {
+            if (midiCc_.isLocked("sustain")) return;
             const bool down = rt.sustainInverted ? (val < 64) : (val >= 64);
-            board_.panel.sustainPedal = down;
-            const uint8_t susBytes[3] = { static_cast<uint8_t>(0xB0 | ((msg.getChannel() - 1) & 0x0F)), 64, static_cast<uint8_t>(down ? 127 : 0) };
-            board_.sendMidi(susBytes, 3);
+            const uint8_t susBytes[3] = {
+                static_cast<uint8_t>(0xB0u | ch0), 64u, static_cast<uint8_t>(down ? 127u : 0u)
+            };
+            sendMidiIfLoadedLocked(susBytes, 3);
             return;
         }
-        else if (cc == 12 && !midiCc_.isLocked("ctrl_a")) board_.panel.sliderA = norm;
-        else if (cc == 13 && !midiCc_.isLocked("ctrl_b")) board_.panel.sliderB = norm;
-        else if (cc == 91 && !midiCc_.isLocked("ctrl_c")) board_.panel.sliderC = norm;
-        else if (cc == 93 && !midiCc_.isLocked("ctrl_d")) board_.panel.sliderD = norm;
-    }
-
-    if (msg.isNoteOn()) {
-        const int note = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
-                                               static_cast<suite::ScaleLockType>(rt.scaleLockType));
-        const int shapedVel = suite::shapeVelocity127(msg.getVelocity(), rt.velocityCurve);
-        const int k = note - 36;
-        if (k >= 0 && k < 61) midiKeys_[static_cast<size_t>(k)] = (shapedVel > 0);
-        const uint8_t nb[3] = {
-            static_cast<uint8_t>(0x90 | ((msg.getChannel() - 1) & 0x0F)),
-            static_cast<uint8_t>(note & 0x7F),
-            static_cast<uint8_t>(shapedVel & 0x7F)
-        };
-        board_.sendMidi(nb, 3);
+        sendMidiIfLoadedLocked(raw, 3);
         return;
     }
-    if (msg.isNoteOff(true)) {
-        const int note = suite::applyScaleLock(msg.getNoteNumber(), rt.scaleLockRoot,
-                                               static_cast<suite::ScaleLockType>(rt.scaleLockType));
-        const int k = note - 36;
-        if (k >= 0 && k < 61) midiKeys_[static_cast<size_t>(k)] = false;
-        const uint8_t nb[3] = {
-            static_cast<uint8_t>(0x80 | ((msg.getChannel() - 1) & 0x0F)),
-            static_cast<uint8_t>(note & 0x7F),
-            static_cast<uint8_t>(msg.getVelocity() & 0x7F)
-        };
-        board_.sendMidi(nb, 3);
+
+    if (type == 0x90u && (raw[2] & 0x7F) > 0) {
+        handleNoteOnLocked(ch0, raw[1] & 0x7F, raw[2] & 0x7F, rt);
         return;
-    } else if (msg.isPitchWheel()) {
-        board_.panel.pitchWheel = std::clamp(static_cast<float>(msg.getPitchWheelValue()) / 16383.0f, 0.0f, 1.0f);
-    } else if (msg.isChannelPressure()) {
-        const int at = suite::shapeVelocity127(msg.getChannelPressureValue(), rt.aftertouchCurve);
-        board_.panel.aftertouch = static_cast<float>(at) / 127.0f;
+    }
+    if (type == 0x80u || type == 0x90u) {
+        const int relVel = (type == 0x80u) ? (raw[2] & 0x7F) : 0;
+        handleNoteOffLocked(ch0, raw[1] & 0x7F, relVel, rt);
+        return;
+    }
+    if (type == 0xE0u) {
+        if (midiCc_.isLocked("pitch_wheel")) return;
+        const int rawPb = (static_cast<int>(raw[2] & 0x7F) << 7) | static_cast<int>(raw[1] & 0x7F);
+        int outPb = rawPb;
+        if (rt.pitchBendRangeOverride > 0) {
+            const double scaled = static_cast<double>(rawPb - 8192)
+                                * (static_cast<double>(rt.pitchBendRangeOverride) / 2.0);
+            outPb = std::clamp(static_cast<int>(std::lround(scaled)), -8192, 8191) + 8192;
+        }
+        const uint8_t pbBytes[3] = {
+            static_cast<uint8_t>(0xE0u | ch0),
+            static_cast<uint8_t>(outPb & 0x7F),
+            static_cast<uint8_t>((outPb >> 7) & 0x7F)
+        };
+        sendMidiIfLoadedLocked(pbBytes, 3);
+        return;
+    }
+    if (type == 0xD0u) {
+        if (midiCc_.isLocked("aftertouch")) return;
+        const int shapedAt = suite::shapeVelocity127(raw[1] & 0x7F, rt.aftertouchCurve);
+        const uint8_t atBytes[2] = {
+            static_cast<uint8_t>(0xD0u | ch0),
+            static_cast<uint8_t>(shapedAt & 0x7F)
+        };
+        sendMidiIfLoadedLocked(atBytes, 2);
+        return;
     }
 
-    const uint8_t* raw = msg.getRawData();
-    const int sz = msg.getRawDataSize();
-    if (sz > 0 && raw != nullptr) {
-        board_.sendMidi(raw, static_cast<size_t>(sz));
-    }
+    sendMidiIfLoadedLocked(raw, 3);
 }
 
-void AlesisQs61Processor::pumpHostClockLocked(int numSamples) {
+void AlesisQs61Processor::handleMidiEventLocked(const juce::MidiMessage& msg, const suite::RtSettings& rt) {
+    handleRawMidiEventLocked(msg.getRawData(), msg.getRawDataSize(), rt);
+}
+
+double AlesisQs61Processor::pumpHostClockStartStopLocked() {
     auto* ph = getPlayHead();
-    if (ph == nullptr) return;
+    if (ph == nullptr) return 0.0;
     const auto pos = ph->getPosition();
-    if (!pos.hasValue()) return;
+    if (!pos.hasValue()) return 0.0;
     if (const auto bpm = pos->getBpm(); bpm.hasValue() && *bpm >= 20.0 && *bpm <= 300.0) {
         hostBpm_ = *bpm;
     }
     const bool playing = pos->getIsPlaying();
-    if (playing && !hostWasPlaying_) {
-        const uint8_t fa = 0xFA;
-        board_.sendMidi(&fa, 1);
-        clockPhase_ = 0.0;
-    } else if (!playing && hostWasPlaying_) {
-        const uint8_t fc = 0xFC;
-        board_.sendMidi(&fc, 1);
+    if (playing != hostWasPlaying_) {
+        const uint8_t transport = playing ? 0xFAu : 0xFCu;
+        sendMidiIfLoadedLocked(&transport, 1);
+        if (playing) clockPhase_ = 0.0;
+        hostWasPlaying_ = playing;
     }
-    hostWasPlaying_ = playing;
-    if (!playing || !board_.romLoaded) return;
+    if (!playing || !board_.romLoaded) return 0.0;
+    return (hostBpm_ / 60.0) * 24.0 / std::max(8000.0, hostSampleRate_);
+}
 
-    const double clocksPerSample = (hostBpm_ / 60.0) * 24.0 / std::max(8000.0, hostSampleRate_);
-    clockPhase_ += clocksPerSample * static_cast<double>(numSamples);
-    while (clockPhase_ >= 1.0) {
-        clockPhase_ -= 1.0;
-        const uint8_t f8 = 0xF8;
-        board_.sendMidi(&f8, 1);
+void AlesisQs61Processor::renderWithHostClockLocked(float* mainL, float* mainR,
+                                                    float* dryL, float* dryR,
+                                                    float* wetL, float* wetR,
+                                                    int startSample, int numFrames,
+                                                    const suite::RtSettings& rt,
+                                                    double clocksPerSample) {
+    if (numFrames <= 0) return;
+    if (clocksPerSample <= 0.0) {
+        renderSubBlockLocked(mainL, mainR, dryL, dryR, wetL, wetR, startSample, numFrames, rt);
+        return;
+    }
+    int pos = startSample;
+    int remaining = numFrames;
+    while (remaining > 0) {
+        if (clockPhase_ >= 1.0) {
+            clockPhase_ -= std::floor(clockPhase_);
+            const uint8_t f8 = 0xF8u;
+            sendMidiIfLoadedLocked(&f8, 1);
+        }
+        const double untilClock = (1.0 - clockPhase_) / clocksPerSample;
+        const int step = (untilClock >= static_cast<double>(remaining))
+                       ? remaining
+                       : std::max(1, static_cast<int>(std::ceil(untilClock)));
+        renderSubBlockLocked(mainL, mainR, dryL, dryR, wetL, wetR, pos, step, rt);
+        pos += step;
+        remaining -= step;
+        clockPhase_ += clocksPerSample * static_cast<double>(step);
+    }
+}
+
+void AlesisQs61Processor::renderResampledChunkLocked(float* mL, float* mR,
+                                                     float* dL, float* dR,
+                                                     float* wL, float* wR,
+                                                     int numFrames, double step,
+                                                     const suite::RtSettings& rt) {
+    const int taps = resamp_.taps;
+    const size_t tapsSz = static_cast<size_t>(taps);
+    const int maxAdvance = static_cast<int>(buf48L_.size()) - taps;
+    if (maxAdvance <= 0 || numFrames <= 0) return;
+
+    const double startPhase = resamp_.phase;
+    const int advance = std::clamp(static_cast<int>(std::floor(startPhase + step * static_cast<double>(numFrames))),
+                                   0, maxAdvance);
+    const bool useDry = (dL != nullptr || dR != nullptr);
+    const bool useWet = (wL != nullptr || wR != nullptr);
+    if (!useDry && resamp_.dryHistValid) resamp_.clearDryHistory();
+    if (!useWet && resamp_.wetHistValid) resamp_.clearWetHistory();
+
+    std::memcpy(buf48L_.data(), resamp_.histL.data(), tapsSz * sizeof(float));
+    std::memcpy(buf48R_.data(), resamp_.histR.data(), tapsSz * sizeof(float));
+    if (useDry) {
+        std::memcpy(dry48L_.data(), resamp_.dryHistL.data(), tapsSz * sizeof(float));
+        std::memcpy(dry48R_.data(), resamp_.dryHistR.data(), tapsSz * sizeof(float));
+    }
+    if (useWet) {
+        std::memcpy(wet48L_.data(), resamp_.wetHistL.data(), tapsSz * sizeof(float));
+        std::memcpy(wet48R_.data(), resamp_.wetHistR.data(), tapsSz * sizeof(float));
+    }
+
+    if (advance > 0) {
+        pumpScheduledEventsLocked(advance);
+        board_.renderAudioMulti48k(
+            buf48L_.data() + taps, buf48R_.data() + taps,
+            dL ? (dry48L_.data() + taps) : nullptr, dR ? (dry48R_.data() + taps) : nullptr,
+            wL ? (wet48L_.data() + taps) : nullptr, wR ? (wet48R_.data() + taps) : nullptr,
+            advance);
+        if (rt.authenticDac) {
+            applyAuthenticDac16(buf48L_.data() + taps, advance, ditherRng_);
+            applyAuthenticDac16(buf48R_.data() + taps, advance, ditherRng_);
+        }
+    }
+
+    for (int n = 0; n < numFrames; ++n) {
+        const double phaseAtN = startPhase + step * static_cast<double>(n);
+        const int idx = std::clamp(static_cast<int>(phaseAtN), 0, advance);
+        const float frac = static_cast<float>(std::clamp(phaseAtN - static_cast<double>(idx), 0.0, 1.0));
+        if (mL) mL[n] = resamp_.interpolate(buf48L_.data(), idx, frac);
+        if (mR) mR[n] = resamp_.interpolate(buf48R_.data(), idx, frac);
+        if (dL) dL[n] = resamp_.interpolate(dry48L_.data(), idx, frac);
+        if (dR) dR[n] = resamp_.interpolate(dry48R_.data(), idx, frac);
+        if (wL) wL[n] = resamp_.interpolate(wet48L_.data(), idx, frac);
+        if (wR) wR[n] = resamp_.interpolate(wet48R_.data(), idx, frac);
+    }
+    resamp_.phase = std::clamp(startPhase + step * static_cast<double>(numFrames) - static_cast<double>(advance),
+                               0.0, 1.0);
+
+    std::memcpy(resamp_.histL.data(), buf48L_.data() + advance, tapsSz * sizeof(float));
+    std::memcpy(resamp_.histR.data(), buf48R_.data() + advance, tapsSz * sizeof(float));
+    if (useDry) {
+        std::memcpy(resamp_.dryHistL.data(), dry48L_.data() + advance, tapsSz * sizeof(float));
+        std::memcpy(resamp_.dryHistR.data(), dry48R_.data() + advance, tapsSz * sizeof(float));
+        resamp_.dryHistValid = true;
+    }
+    if (useWet) {
+        std::memcpy(resamp_.wetHistL.data(), wet48L_.data() + advance, tapsSz * sizeof(float));
+        std::memcpy(resamp_.wetHistR.data(), wet48R_.data() + advance, tapsSz * sizeof(float));
+        resamp_.wetHistValid = true;
     }
 }
 
 void AlesisQs61Processor::renderSubBlockLocked(float* mainL, float* mainR,
                                                float* dryL, float* dryR,
                                                float* wetL, float* wetR,
-                                               int startSample, int numFrames) {
+                                               int startSample, int numFrames,
+                                               const suite::RtSettings& rt) {
     if (numFrames <= 0) return;
     float* mL = mainL ? (mainL + startSample) : nullptr;
     float* mR = mainR ? (mainR + startSample) : nullptr;
@@ -736,64 +1518,97 @@ void AlesisQs61Processor::renderSubBlockLocked(float* mainL, float* mainR,
     float* wL = wetL ? (wetL + startSample) : nullptr;
     float* wR = wetR ? (wetR + startSample) : nullptr;
 
-    const bool native48k = std::fabs(hostSampleRate_ - 48000.0) < 1.0;
-    if (native48k) {
+    double refA4 = std::clamp(rt.masterTuneA4Hz, 415.0, 466.0);
+    if (mtsClient_.hasMaster()) {
+        const double mtsA4 = mtsClient_.noteToHz(69, -1);
+        if (std::isfinite(mtsA4) && mtsA4 >= 200.0 && mtsA4 <= 880.0) {
+            refA4 = mtsA4;
+        }
+    }
+    const double fineCents = std::clamp(rt.masterTuneCents, -100.0, 100.0);
+    const bool driftActive = rt.vintageDrift > 0.001f;
+    double driftCents = 0.0;
+    if (driftActive) {
+        driftPhase_ = std::fmod(driftPhase_ + (2.0 * kPi * 0.19)
+                                    * (static_cast<double>(numFrames) / std::max(8000.0, hostSampleRate_)),
+                                2.0 * kPi);
+        driftCents = static_cast<double>(std::clamp(rt.vintageDrift, 0.0f, 1.0f)) * 4.0 * std::sin(driftPhase_);
+    }
+    const double tuneRatio = (refA4 / 440.0) * std::pow(2.0, (fineCents + driftCents) / 1200.0);
+    const double srcRate = board_.nativeSampleRateHz() * tuneRatio;
+    const bool nativeBypass = !driftActive && std::fabs(hostSampleRate_ - srcRate) < 1.0;
+
+    if (nativeBypass != wasResampBypassed_) {
+        resamp_.resetState();
+        wasResampBypassed_ = nativeBypass;
+    }
+
+    if (nativeBypass) {
         pumpScheduledEventsLocked(numFrames);
         board_.renderAudioMulti48k(mL, mR, dL, dR, wL, wR, numFrames);
+        if (rt.authenticDac) {
+            applyAuthenticDac16(mL, numFrames, ditherRng_);
+            if (mR && mR != mL) applyAuthenticDac16(mR, numFrames, ditherRng_);
+        }
         return;
     }
 
-    const double step = 48000.0 / hostSampleRate_;
-    const int maxAdvance = static_cast<int>(buf48L_.size()) - 6;
-    if (maxAdvance <= 0) return;
-    const int advance = std::clamp(static_cast<int>(resampPhase_ + step * numFrames), 0, maxAdvance);
-
-    for (int i = 0; i < 4; ++i) {
-        buf48L_[static_cast<size_t>(i)] = histL_[static_cast<size_t>(i)];
-        buf48R_[static_cast<size_t>(i)] = histR_[static_cast<size_t>(i)];
-        dry48L_[static_cast<size_t>(i)] = dryHistL_[static_cast<size_t>(i)];
-        dry48R_[static_cast<size_t>(i)] = dryHistR_[static_cast<size_t>(i)];
-        wet48L_[static_cast<size_t>(i)] = wetHistL_[static_cast<size_t>(i)];
-        wet48R_[static_cast<size_t>(i)] = wetHistR_[static_cast<size_t>(i)];
+    const int quality = isNonRealtime() ? rt.offlineQuality : rt.realtimeQuality;
+    const int targetTaps = PolyphaseResampler::tapsForQuality(quality);
+    const double targetCutoff = PolyphaseResampler::computeCutoff(srcRate, hostSampleRate_);
+    if (targetTaps != resamp_.taps || std::fabs(targetCutoff - resamp_.cutoff) > 1e-4) {
+        if (targetTaps != resamp_.taps) {
+            resamp_.resetState();
+        }
+        resamp_.buildKernel(srcRate, hostSampleRate_, targetTaps);
     }
 
-    if (advance > 0) {
-        pumpScheduledEventsLocked(advance);
-        board_.renderAudioMulti48k(
-            buf48L_.data() + 4, buf48R_.data() + 4,
-            dL ? (dry48L_.data() + 4) : nullptr, dR ? (dry48R_.data() + 4) : nullptr,
-            wL ? (wet48L_.data() + 4) : nullptr, wR ? (wet48R_.data() + 4) : nullptr,
-            advance);
-    }
+    const double step = srcRate / std::max(8000.0, hostSampleRate_);
+    const int maxAdvance = static_cast<int>(buf48L_.size()) - resamp_.taps;
+    if (maxAdvance <= 1 || step <= 0.0) return;
+    const int maxChunkFrames = std::max(1, static_cast<int>(std::floor((static_cast<double>(maxAdvance) - 1.0) / step)));
 
-    for (int n = 0; n < numFrames; ++n) {
-        const int idx = std::clamp(static_cast<int>(resampPhase_), 0, advance);
-        const float frac = static_cast<float>(std::clamp(resampPhase_ - static_cast<double>(idx), 0.0, 1.0));
-        const size_t b = static_cast<size_t>(idx + 1);
-        if (mL) mL[n] = hermite4(buf48L_[b - 1], buf48L_[b], buf48L_[b + 1], buf48L_[b + 2], frac);
-        if (mR) mR[n] = hermite4(buf48R_[b - 1], buf48R_[b], buf48R_[b + 1], buf48R_[b + 2], frac);
-        if (dL) dL[n] = hermite4(dry48L_[b - 1], dry48L_[b], dry48L_[b + 1], dry48L_[b + 2], frac);
-        if (dR) dR[n] = hermite4(dry48R_[b - 1], dry48R_[b], dry48R_[b + 1], dry48R_[b + 2], frac);
-        if (wL) wL[n] = hermite4(wet48L_[b - 1], wet48L_[b], wet48L_[b + 1], wet48L_[b + 2], frac);
-        if (wR) wR[n] = hermite4(wet48R_[b - 1], wet48R_[b], wet48R_[b + 1], wet48R_[b + 2], frac);
-        resampPhase_ += step;
+    int offset = 0;
+    while (offset < numFrames) {
+        const int chunk = std::min(numFrames - offset, maxChunkFrames);
+        renderResampledChunkLocked(
+            mL ? (mL + offset) : nullptr, mR ? (mR + offset) : nullptr,
+            dL ? (dL + offset) : nullptr, dR ? (dR + offset) : nullptr,
+            wL ? (wL + offset) : nullptr, wR ? (wR + offset) : nullptr,
+            chunk, step, rt);
+        offset += chunk;
     }
-    resampPhase_ = std::clamp(resampPhase_ - static_cast<double>(advance), 0.0, 1.0);
+}
 
-    for (int i = 0; i < 4; ++i) {
-        histL_[static_cast<size_t>(i)] = buf48L_[static_cast<size_t>(advance + i)];
-        histR_[static_cast<size_t>(i)] = buf48R_[static_cast<size_t>(advance + i)];
-        dryHistL_[static_cast<size_t>(i)] = dry48L_[static_cast<size_t>(advance + i)];
-        dryHistR_[static_cast<size_t>(i)] = dry48R_[static_cast<size_t>(advance + i)];
-        wetHistL_[static_cast<size_t>(i)] = wet48L_[static_cast<size_t>(advance + i)];
-        wetHistR_[static_cast<size_t>(i)] = wet48R_[static_cast<size_t>(advance + i)];
+void AlesisQs61Processor::applyAuxMasterGain(float* dryL, float* dryR, float* wetL, float* wetR,
+                                             int numSamples, float masterVolumeDb) noexcept {
+    const float targetGain = masterDbToLinear(masterVolumeDb);
+    const bool hasDry = (dryL != nullptr && dryR != nullptr);
+    const bool hasWet = (wetL != nullptr && wetR != nullptr);
+    if (!hasDry && !hasWet) {
+        auxMasterGainSmooth_ = targetGain;
+        return;
+    }
+    if (std::fabs(auxMasterGainSmooth_ - 1.0f) < 1e-6f && std::fabs(targetGain - 1.0f) < 1e-6f) {
+        return;
+    }
+    for (int i = 0; i < numSamples; ++i) {
+        auxMasterGainSmooth_ = targetGain + auxGainSmoothCoeff_ * (auxMasterGainSmooth_ - targetGain);
+        if (hasDry) {
+            dryL[i] *= auxMasterGainSmooth_;
+            dryR[i] *= auxMasterGainSmooth_;
+        }
+        if (hasWet) {
+            wetL[i] *= auxMasterGainSmooth_;
+            wetR[i] *= auxMasterGainSmooth_;
+        }
     }
 }
 
 void AlesisQs61Processor::emitOutgoingMidi(juce::MidiBuffer& midiMessages) {
     uint8_t byte = 0;
-    while (midiOutByteFifo_.pop(byte)) {
-        midiOutFramer_.pushByteToMidiBuffer(byte, 0, midiMessages);
+    while (midiOutByteFifo_->pop(byte)) {
+        midiOutFramer_->pushByteToMidiBuffer(byte, 0, midiMessages);
     }
 }
 
@@ -810,16 +1625,16 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
         return;
     }
 
+    if (clearPendingMidi_.exchange(false, std::memory_order_acq_rel)) {
+        pendingMidiFifo_->clear();
+        pendingMidiInFramer_->reset();
+    }
+
     // Bounds-checked against buffer.getNumChannels() so 1-channel buffers never read OOB!
     const int bus0Ch = getChannelCountOfBus(false, 0);
     const int mainCh = std::min(totalBufCh, std::max(1, bus0Ch));
     float* outL = buffer.getWritePointer(0);
     float* outR = (mainCh > 1) ? buffer.getWritePointer(1) : outL;
-    float* renderR = outR;
-    if (mainCh == 1 && static_cast<int>(monoScratchR_.size()) >= numSamples) {
-        std::fill_n(monoScratchR_.data(), static_cast<size_t>(numSamples), 0.0f);
-        renderR = monoScratchR_.data();
-    }
 
     float* dryL = nullptr;
     float* dryR = nullptr;
@@ -840,14 +1655,13 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     }
 
     const auto rt = rtSettingsBuf_.read();
-    const auto limMode = rt.zeroLatencyMode && rt.limiterMode == static_cast<int>(suite::SafetyLimiter::Mode::Lookahead)
-                       ? suite::SafetyLimiter::Mode::Brickwall
-                       : static_cast<suite::SafetyLimiter::Mode>(std::clamp(rt.limiterMode, 0, 3));
+    const auto limMode = suite::SafetyLimiter::effectiveMode(rt.limiterMode, rt.zeroLatencyMode);
     safetyLimiter_.setMasterVolumeDb(rt.masterVolumeDb);
     safetyLimiter_.setMode(limMode);
 
     std::unique_lock<std::mutex> lock(boardMutex_, std::try_to_lock);
     if (!lock.owns_lock()) {
+        queuePendingMidi(midiMessages);
         midiMessages.clear();
         return;
     }
@@ -856,11 +1670,17 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     board_.setClockScale(static_cast<double>(rt.dspClockPercent));
     drainUiCommandsLocked();
     syncChangedApvtsRtLocked();
-    pumpHostClockLocked(numSamples);
+    drainPendingMidiLocked(rt);
+    const double clocksPerSample = pumpHostClockStartStopLocked();
+
+    if (wasPostFxEnabled_ && !rt.postFx.enabled) {
+        postFx_.reset();
+    }
+    wasPostFxEnabled_ = rt.postFx.enabled;
 
     if (!board_.romLoaded) {
         for (const auto meta : midiMessages) {
-            handleMidiEventLocked(meta.getMessage(), rt);
+            handleRawMidiEventLocked(meta.data, meta.numBytes, rt);
         }
         midiMessages.clear();
         emitOutgoingMidi(midiMessages);
@@ -868,33 +1688,67 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
         return;
     }
 
-    // Sample-accurate MIDI sub-block rendering
-    int cursor = 0;
-    for (const auto metadata : midiMessages) {
-        const int pos = std::clamp(metadata.samplePosition, cursor, numSamples);
-        if (pos > cursor) {
-            renderSubBlockLocked(outL, renderR, dryL, dryR, wetL, wetR, cursor, pos - cursor);
-            cursor = pos;
+    // Chunk to monoScratchR_.size() if a host ignores stereo bus layout and sends an oversized mono block.
+    const int chunkCap = (mainCh == 1 && !monoScratchR_.empty())
+                       ? static_cast<int>(monoScratchR_.size())
+                       : numSamples;
+    auto midiIt = midiMessages.begin();
+    const auto midiEnd = midiMessages.end();
+    auto& bridge = suite::StandaloneAudioBridge::instance();
+    safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
+
+    int blockStart = 0;
+    while (blockStart < numSamples) {
+        const int blockLen = std::min(numSamples - blockStart, chunkCap);
+        const int blockEnd = blockStart + blockLen;
+        const bool isLastChunk = (blockEnd == numSamples);
+        float* blkL = outL + blockStart;
+        float* blkR = (mainCh == 1) ? monoScratchR_.data() : (outR + blockStart);
+        if (mainCh == 1) {
+            std::fill_n(blkR, static_cast<size_t>(blockLen), 0.0f);
         }
-        handleMidiEventLocked(metadata.getMessage(), rt);
-    }
-    if (cursor < numSamples) {
-        renderSubBlockLocked(outL, renderR, dryL, dryR, wetL, wetR, cursor, numSamples - cursor);
+        float* blkDryL = dryL ? (dryL + blockStart) : nullptr;
+        float* blkDryR = dryR ? (dryR + blockStart) : nullptr;
+        float* blkWetL = wetL ? (wetL + blockStart) : nullptr;
+        float* blkWetR = wetR ? (wetR + blockStart) : nullptr;
+
+        int localCursor = 0;
+        while (midiIt != midiEnd) {
+            const auto meta = *midiIt;
+            if (!isLastChunk && meta.samplePosition >= blockEnd) break;
+            const int localPos = std::clamp(meta.samplePosition - blockStart, localCursor, blockLen);
+            if (localPos > localCursor) {
+                renderWithHostClockLocked(blkL, blkR, blkDryL, blkDryR, blkWetL, blkWetR,
+                                          localCursor, localPos - localCursor, rt, clocksPerSample);
+                localCursor = localPos;
+            }
+            handleRawMidiEventLocked(meta.data, meta.numBytes, rt);
+            ++midiIt;
+        }
+        if (localCursor < blockLen) {
+            renderWithHostClockLocked(blkL, blkR, blkDryL, blkDryR, blkWetL, blkWetR,
+                                      localCursor, blockLen - localCursor, rt, clocksPerSample);
+        }
+
+        if (blkL != nullptr && blkR != nullptr) {
+            applyStereoWidth(blkL, blkR, blockLen, rt.voiceSpread);
+            if (rt.postFx.enabled) {
+                postFx_.process(blkL, blkR, blockLen, rt.postFx, hostBpm_);
+            }
+            safetyLimiter_.process(blkL, blkR, blockLen);
+            bridge.mixMetronomeIfEnabled(blkL, blkR, blockLen, hostSampleRate_);
+            const float* tapPtrs[2] = { blkL, blkR };
+            bridge.tapAudioBlock(tapPtrs, 2, blockLen);
+            if (mainCh == 1) {
+                for (int i = 0; i < blockLen; ++i) {
+                    blkL[i] = 0.5f * (blkL[i] + blkR[i]);
+                }
+            }
+        }
+        applyAuxMasterGain(blkDryL, blkDryR, blkWetL, blkWetR, blockLen, rt.masterVolumeDb);
+        blockStart = blockEnd;
     }
     midiMessages.clear();
-
-    if (outL != nullptr && renderR != nullptr) {
-        safetyLimiter_.setCeilingDb(rt.limiterCeilingDb);
-        safetyLimiter_.process(outL, renderR, numSamples);
-        auto& bridge = suite::StandaloneAudioBridge::instance();
-        bridge.mixMetronomeIfEnabled(outL, renderR, numSamples, hostSampleRate_);
-        const float* tapPtrs[2] = { outL, renderR };
-        bridge.tapAudioBlock(tapPtrs, 2, numSamples);
-        if (mainCh == 1 && renderR != outL) {
-            for (int i = 0; i < numSamples; ++i)
-                outL[i] = 0.5f * (outL[i] + renderR[i]);
-        }
-    }
 
     float pkL = 0.0f, pkR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
@@ -921,27 +1775,45 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
 }
 
 void AlesisQs61Processor::setCurrentProgram(int index) {
-    const int p = std::clamp(index, 0, 127);
-    currentProgram_.store(p, std::memory_order_relaxed);
-    UiCmd cmd;
-    cmd.type = CmdType::ProgramChange;
-    cmd.arg1 = p;
-    if (!uiCmdFifo_.push(cmd)) {
-        std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.romLoaded) {
-            const uint8_t msg[2] = { 0xC0, static_cast<uint8_t>(p) };
-            board_.sendMidi(msg, 2);
-        }
-    }
+    setCurrentBankAndProgram(-1, index);
+}
+
+void AlesisQs61Processor::refreshProgramNameCache(const std::array<std::array<std::string, 128>, 5>& names,
+                                                  bool hasRom) {
+    std::lock_guard<std::mutex> lock(nameCacheMutex_);
+    cachedBankNames_ = names;
+    nameCacheHasRom_ = hasRom;
 }
 
 const juce::String AlesisQs61Processor::getProgramName(int index) {
-    return "Program " + juce::String(std::clamp(index, 0, 127)).paddedLeft('0', 3);
+    const int slot = std::clamp(index, 0, 127);
+    const int bank = currentBank_.load(std::memory_order_relaxed);
+    if (bank >= 0 && bank <= 4) {
+        std::lock_guard<std::mutex> lock(nameCacheMutex_);
+        if (nameCacheHasRom_) {
+            const auto& cached = cachedBankNames_[static_cast<size_t>(bank)][static_cast<size_t>(slot)];
+            if (!cached.empty()) return juce::String(cached);
+        }
+    }
+    return "Program " + juce::String(slot).paddedLeft('0', 3);
+}
+
+void AlesisQs61Processor::restoreApvtsWithMasterLock(const juce::ValueTree& paramsTree, bool prevLock,
+                                                     bool hasPrevMasterVol, float prevMasterVolNorm) {
+    restoringState_.store(true, std::memory_order_relaxed);
+    apvts_.replaceState(paramsTree);
+    if (prevLock && hasPrevMasterVol) {
+        if (auto* p = apvts_.getParameter("master_vol")) {
+            p->setValueNotifyingHost(prevMasterVolNorm);
+        }
+    }
+    restoringState_.store(false, std::memory_order_relaxed);
 }
 
 void AlesisQs61Processor::getStateInformation(juce::MemoryBlock& destData) {
     juce::ValueTree root("OpenQS61State");
     root.setProperty("version", 2, nullptr);
+    root.setProperty("bank", currentBank_.load(std::memory_order_relaxed), nullptr);
     root.setProperty("program", currentProgram_.load(std::memory_order_relaxed), nullptr);
     root.setProperty("editorW", savedEditorW_.load(std::memory_order_relaxed), nullptr);
     root.setProperty("editorH", savedEditorH_.load(std::memory_order_relaxed), nullptr);
@@ -955,16 +1827,23 @@ void AlesisQs61Processor::getStateInformation(juce::MemoryBlock& destData) {
         root.addChild(juce::ValueTree::fromXml(*abXml), -1, nullptr);
     }
 
+    // Hold boardMutex_ only for raw metadata/SRAM copy; base64 & XML serialization happen outside the lock.
+    std::string romPathCopy;
+    std::string sromPathCopy;
+    std::string qcardPathCopy;
+    std::vector<uint8_t> sramCopy;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        root.setProperty("romPath", juce::String(romFilePath_), nullptr);
-        root.setProperty("sromPath", juce::String(sromFilePath_), nullptr);
-        root.setProperty("qcardPath", juce::String(qcardFilePath_), nullptr);
-        root.setProperty("sramB64", bytesToBase64(board_.sram.data(), board_.sram.size()), nullptr);
-        std::vector<uint8_t> liveEdit;
-        board_.saveLiveEditState(liveEdit);
-        root.setProperty("liveEditB64", bytesToBase64(liveEdit.data(), liveEdit.size()), nullptr);
+        romPathCopy = romFilePath_;
+        sromPathCopy = sromFilePath_;
+        qcardPathCopy = qcardFilePath_;
+        sramCopy = board_.sram;
     }
+
+    root.setProperty("romPath", juce::String(romPathCopy), nullptr);
+    root.setProperty("sromPath", juce::String(sromPathCopy), nullptr);
+    root.setProperty("qcardPath", juce::String(qcardPathCopy), nullptr);
+    root.setProperty("sramB64", bytesToBase64(sramCopy.data(), sramCopy.size()), nullptr);
 
     if (auto xml = root.createXml()) {
         copyXmlToBinary(*xml, destData);
@@ -975,6 +1854,7 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
     if (!data || sizeInBytes < 8) return;
     if (lastSession_.shouldIgnoreIncomingState()) return;
 
+    bool restoredOk = false;
     {
         auto suppress = lastSession_.suppressMarkingDirty();
         const bool prevLock = extSettings_.rt.lockMasterSection;
@@ -990,24 +1870,37 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
             }
         }
 
+        auto unloadExternalSrom = [this]() -> bool {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            const bool hadExt = board_.soundRom.hasExternalRom() || !sromFilePath_.empty();
+            if (!hadExt) return false;
+            board_.unloadSampleRom();
+            sromFilePath_.clear();
+            sromFileName_.clear();
+            cachedSromBytes_.reset();
+            cachedSromLittleEndian_ = false;
+            sromEndiannessVerified_ = false;
+            if (board_.romLoaded) {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "H8/510 OK | ROM %04X | VIRTUAL SROM", board_.romChecksum);
+                statusText_ = buf;
+            }
+            return true;
+        };
+
         // 1. Check v2 XML state first
         if (auto xml = getXmlFromBinary(data, sizeInBytes)) {
             if (xml->hasTagName("OpenQS61State")) {
                 const auto root = juce::ValueTree::fromXml(*xml);
                 if (!root.isValid()) return;
 
+                const int savedBank = std::clamp<int>(root.getProperty("bank", 1), 0, 127);
                 const int savedProg = std::clamp<int>(root.getProperty("program", 0), 0, 127);
                 savedEditorW_.store(int(root.getProperty("editorW", 0)), std::memory_order_relaxed);
                 savedEditorH_.store(int(root.getProperty("editorH", 0)), std::memory_order_relaxed);
 
                 if (auto paramsTree = root.getChildWithName(apvts_.state.getType()); paramsTree.isValid()) {
-                    restoringState_.store(true, std::memory_order_relaxed);
-                    apvts_.replaceState(paramsTree.createCopy());
-                    if (prevLock && hasPrevMasterVol) {
-                        if (auto* p = apvts_.getParameter("master_vol"))
-                            p->setValueNotifyingHost(prevMasterVolNorm);
-                    }
-                    restoringState_.store(false, std::memory_order_relaxed);
+                    restoreApvtsWithMasterLock(paramsTree.createCopy(), prevLock, hasPrevMasterVol, prevMasterVolNorm);
                 }
                 midiCc_.restoreState(root);
                 if (auto extTree = root.getChildWithName("OpenAMExtendedSettings"); extTree.isValid()) {
@@ -1038,116 +1931,197 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
                 std::vector<uint8_t> liveEditBuf;
                 base64ToBytes(root.getProperty("liveEditB64", "").toString(), liveEditBuf);
 
-                // Skip redundant disk reloads when paths already match loaded ROMs
-                if (savedSrom.isNotEmpty() && savedSrom.toStdString() != sromFilePath_) {
+                std::string curFw, curSrom, curQcard;
+                bool curRomLoaded = false;
+                {
+                    std::lock_guard<std::mutex> lock(boardMutex_);
+                    curFw = romFilePath_;
+                    curSrom = sromFilePath_;
+                    curQcard = qcardFilePath_;
+                    curRomLoaded = board_.romLoaded;
+                }
+
+                bool sromUnloaded = false;
+                if (savedSrom.isEmpty() && (savedQcard.isEmpty() || !curSrom.empty())) {
+                    sromUnloaded = unloadExternalSrom();
+                } else if (savedSrom.isNotEmpty() && savedSrom.toStdString() != curSrom) {
                     juce::File sf(savedSrom);
                     if (sf.existsAsFile()) loadSampleRomFile(sf);
                 }
-                if (savedQcard.isNotEmpty() && savedQcard.toStdString() != qcardFilePath_) {
+
+                if (savedQcard.isEmpty()) {
+                    std::lock_guard<std::mutex> lock(boardMutex_);
+                    qcardFilePath_.clear();
+                    qcardFileName_.clear();
+                } else if (savedQcard.toStdString() != curQcard) {
                     juce::File qf(savedQcard);
                     if (qf.existsAsFile()) loadQCardFile(qf);
                 }
-                if (savedFw.isNotEmpty() && (!board_.romLoaded || savedFw.toStdString() != romFilePath_)) {
+
+                const bool hasSram = (sramBuf.size() == qs61::Qs61Board::kSramSize);
+                bool reloadedFw = false;
+                bool reloadedFwWithSram = false;
+                if (savedFw.isNotEmpty() && (!curRomLoaded || savedFw.toStdString() != curFw)) {
                     juce::File ff(savedFw);
                     if (ff.existsAsFile()) {
-                        {
+                        if (hasSram) {
                             std::lock_guard<std::mutex> lock(boardMutex_);
-                            if (sramBuf.size() == qs61::Qs61Board::kSramSize) {
-                                std::memcpy(board_.sram.data(), sramBuf.data(), sramBuf.size());
-                            }
+                            std::memcpy(board_.sram.data(), sramBuf.data(), sramBuf.size());
                         }
-                        loadFirmwareFile(ff, sramBuf.size() == qs61::Qs61Board::kSramSize);
+                        reloadedFw = loadFirmwareFile(ff, hasSram);
+                        reloadedFwWithSram = reloadedFw && hasSram;
                     }
                 }
 
+                bool restoredLive = false;
+                bool romLoadedAfter = false;
                 {
                     std::lock_guard<std::mutex> lock(boardMutex_);
-                    const bool restoredLive = !liveEditBuf.empty()
-                                              && board_.loadLiveEditState(liveEditBuf.data(), liveEditBuf.size());
-                    if (!restoredLive && sramBuf.size() == qs61::Qs61Board::kSramSize) {
-                        std::memcpy(board_.sram.data(), sramBuf.data(), sramBuf.size());
-                        if (board_.romLoaded) {
-                            board_.reset(true);
-                            board_.runMs(600.0);
+                    if (!reloadedFwWithSram) {
+                        if (!liveEditBuf.empty()) {
+                            setNeutralPanelControlsLocked();
+                            restoredLive = board_.loadLiveEditState(liveEditBuf.data(), liveEditBuf.size());
+                            if (restoredLive) resetBoardRuntimeStateLocked(false);
+                        }
+                        if (!restoredLive && hasSram) {
+                            std::memcpy(board_.sram.data(), sramBuf.data(), sramBuf.size());
+                            if (board_.romLoaded) {
+                                resetBoardRuntimeStateLocked(false);
+                                setNeutralPanelControlsLocked();
+                                board_.resetForBoot(true, 600.0);
+                            }
+                        } else if (!restoredLive && sromUnloaded && !reloadedFw && board_.romLoaded) {
+                            resetBoardRuntimeStateLocked(false);
+                            setNeutralPanelControlsLocked();
+                            board_.resetForBoot(true, 600.0);
                         }
                     }
-                    // Always synchronize APVTS panel controls on ALL paths (fixes L525 early-return bug)
-                    syncPanelFromParametersLocked();
+
+                    if (restoredLive) {
+                        // Preserve the 6 panel/FX floats restored by legacy liveEditB64; sync wheels/sustain and locked master.
+                        for (size_t i = 0; i < kNumParams; ++i) {
+                            lastRtParams_[i] = midiCc_.valueFor(rawParams_[i]);
+                        }
+                        dirtyParamMask_.store(0u, std::memory_order_release);
+                        if (prevLock && hasPrevMasterVol) {
+                            applySingleParamLocked(0u, lastRtParams_[0]);
+                        }
+                        applySingleParamLocked(5u, lastRtParams_[5]);
+                        applySingleParamLocked(6u, lastRtParams_[6]);
+                        applySingleParamLocked(7u, lastRtParams_[7]);
+                    } else {
+                        syncPanelFromParametersLocked();
+                    }
+
+                    currentBank_.store(savedBank, std::memory_order_relaxed);
                     currentProgram_.store(savedProg, std::memory_order_relaxed);
-                    if (board_.romLoaded && !restoredLive) {
-                        const uint8_t pc[2] = { 0xC0, static_cast<uint8_t>(savedProg) };
+                    pendingBankMsb_ = -1;
+                    const bool sramWarmValid = (hasSram && hasWarmBootSramMagic(sramBuf));
+                    if (board_.romLoaded && !restoredLive && !sramWarmValid) {
+                        const uint8_t bs[3] = { 0xB0u, 0x00u, static_cast<uint8_t>(savedBank & 0x7F) };
+                        const uint8_t pc[2] = { 0xC0u, static_cast<uint8_t>(savedProg) };
+                        board_.sendMidi(bs, 3);
                         board_.sendMidi(pc, 2);
                     }
+                    romLoadedAfter = board_.romLoaded;
                     publishUiSnapshotLocked();
+                }
+
+                if (!reloadedFw && (restoredLive || (hasSram && romLoadedAfter) || sromUnloaded)) {
+                    rebuildPatchManagerBanks();
                 }
                 patchDirty_.store(false, std::memory_order_relaxed);
                 lastSavedBlock_ = capturePatchStateBlock();
-                // Must break out of suppress scope BEFORE calling onExternalStateRestored()!
-                goto finishExternalRestore;
+                restoredOk = true;
             }
         }
 
-        // 2. Legacy v1 binary ('QS61') backward-compatible path
-        juce::MemoryInputStream mis(data, static_cast<size_t>(sizeInBytes), false);
-        const uint32_t magic = static_cast<uint32_t>(mis.readInt());
-        const uint32_t ver = static_cast<uint32_t>(mis.readInt());
-        if (magic != kStateMagic || ver != kStateVersion) return;
+        if (!restoredOk) {
+            // 2. Legacy v1 binary ('QS61') backward-compatible path
+            juce::MemoryInputStream mis(data, static_cast<size_t>(sizeInBytes), false);
+            const uint32_t magic = static_cast<uint32_t>(mis.readInt());
+            const uint32_t ver = static_cast<uint32_t>(mis.readInt());
+            if (magic != kStateMagic || ver != kStateVersion) return;
 
-        const juce::String xmlStr = mis.readString();
-        if (xmlStr.isNotEmpty()) {
-            if (auto xml = juce::parseXML(xmlStr)) {
-                if (xml->hasTagName(apvts_.state.getType())) {
-                    restoringState_.store(true, std::memory_order_relaxed);
-                    apvts_.replaceState(juce::ValueTree::fromXml(*xml));
-                    if (prevLock && hasPrevMasterVol) {
-                        if (auto* p = apvts_.getParameter("master_vol"))
-                            p->setValueNotifyingHost(prevMasterVolNorm);
+            const juce::String xmlStr = mis.readString();
+            if (xmlStr.isNotEmpty()) {
+                if (auto xml = juce::parseXML(xmlStr)) {
+                    if (xml->hasTagName(apvts_.state.getType())) {
+                        restoreApvtsWithMasterLock(juce::ValueTree::fromXml(*xml), prevLock,
+                                                   hasPrevMasterVol, prevMasterVolNorm);
                     }
-                    restoringState_.store(false, std::memory_order_relaxed);
                 }
             }
-        }
 
-        const juce::String savedFw = mis.readString();
-        const juce::String savedSrom = mis.readString();
-        const int sramLen = mis.readInt();
+            const juce::String savedFw = mis.readString();
+            const juce::String savedSrom = mis.readString();
+            const int sramLen = mis.readInt();
 
-        if (savedSrom.isNotEmpty() && savedSrom.toStdString() != sromFilePath_) {
-            juce::File sf(savedSrom);
-            if (sf.existsAsFile()) loadSampleRomFile(sf);
-        }
+            std::string curFw, curSrom;
+            bool curRomLoaded = false;
+            {
+                std::lock_guard<std::mutex> lock(boardMutex_);
+                curFw = romFilePath_;
+                curSrom = sromFilePath_;
+                curRomLoaded = board_.romLoaded;
+            }
 
-        std::vector<uint8_t> sramBuf;
-        if (sramLen == static_cast<int>(qs61::Qs61Board::kSramSize) && mis.getNumBytesRemaining() >= sramLen) {
-            sramBuf.resize(static_cast<size_t>(sramLen));
-            mis.read(sramBuf.data(), sramLen);
-        }
+            bool sromUnloaded = false;
+            if (savedSrom.isEmpty()) {
+                sromUnloaded = unloadExternalSrom();
+            } else if (savedSrom.toStdString() != curSrom) {
+                juce::File sf(savedSrom);
+                if (sf.existsAsFile()) loadSampleRomFile(sf);
+            }
 
-        if (savedFw.isNotEmpty() && (!board_.romLoaded || savedFw.toStdString() != romFilePath_)) {
-            juce::File ff(savedFw);
-            if (ff.existsAsFile()) {
-                {
-                    std::lock_guard<std::mutex> lock(boardMutex_);
+            std::vector<uint8_t> sramBuf;
+            if (sramLen == static_cast<int>(qs61::Qs61Board::kSramSize) && mis.getNumBytesRemaining() >= sramLen) {
+                sramBuf.resize(static_cast<size_t>(sramLen));
+                mis.read(sramBuf.data(), sramLen);
+            }
+
+            bool reloadedFw = false;
+            bool reloadedFwWithSram = false;
+            if (savedFw.isNotEmpty() && (!curRomLoaded || savedFw.toStdString() != curFw)) {
+                juce::File ff(savedFw);
+                if (ff.existsAsFile()) {
                     if (!sramBuf.empty()) {
+                        std::lock_guard<std::mutex> lock(boardMutex_);
                         std::memcpy(board_.sram.data(), sramBuf.data(), sramBuf.size());
                     }
+                    reloadedFw = loadFirmwareFile(ff, !sramBuf.empty());
+                    reloadedFwWithSram = reloadedFw && !sramBuf.empty();
                 }
-                loadFirmwareFile(ff, !sramBuf.empty());
             }
-        }
 
-        std::lock_guard<std::mutex> lock(boardMutex_);
-        syncPanelFromParametersLocked();
-        if (!sramBuf.empty() && board_.romLoaded) {
-            std::memcpy(board_.sram.data(), sramBuf.data(), sramBuf.size());
-            board_.reset(true);
-            board_.runMs(600.0);
-            syncPanelFromParametersLocked();
+            bool romLoadedAfter = false;
+            {
+                std::lock_guard<std::mutex> lock(boardMutex_);
+                if (!reloadedFwWithSram && !sramBuf.empty()) {
+                    std::memcpy(board_.sram.data(), sramBuf.data(), sramBuf.size());
+                    if (board_.romLoaded) {
+                        resetBoardRuntimeStateLocked(false);
+                        setNeutralPanelControlsLocked();
+                        board_.resetForBoot(true, 600.0);
+                    }
+                } else if (!reloadedFw && sromUnloaded && board_.romLoaded) {
+                    resetBoardRuntimeStateLocked(false);
+                    setNeutralPanelControlsLocked();
+                    board_.resetForBoot(true, 600.0);
+                }
+                syncPanelFromParametersLocked();
+                romLoadedAfter = board_.romLoaded;
+                publishUiSnapshotLocked();
+            }
+            if (!reloadedFw && ((!sramBuf.empty() && romLoadedAfter) || sromUnloaded)) {
+                rebuildPatchManagerBanks();
+            }
+            restoredOk = true;
         }
-        publishUiSnapshotLocked();
     }
-finishExternalRestore:
-    lastSession_.onExternalStateRestored();
+    if (restoredOk) {
+        lastSession_.onExternalStateRestored();
+    }
 }
 
 void AlesisQs61Processor::uiSetButton(qs61::ButtonId id, bool pressed) {
@@ -1155,7 +2129,7 @@ void AlesisQs61Processor::uiSetButton(qs61::ButtonId id, bool pressed) {
     cmd.type = CmdType::ButtonState;
     cmd.arg1 = static_cast<int>(id);
     cmd.arg2 = pressed ? 1 : 0;
-    if (!uiCmdFifo_.push(cmd)) {
+    if (!pushUiCmd(cmd)) {
         std::lock_guard<std::mutex> lock(boardMutex_);
         board_.setButton(id, pressed);
         publishUiSnapshotLocked();
@@ -1167,7 +2141,7 @@ void AlesisQs61Processor::uiTapButton(qs61::ButtonId id, int holdMs) {
     cmd.type = CmdType::ButtonTap;
     cmd.arg1 = static_cast<int>(id);
     cmd.arg2 = static_cast<int>((holdMs / 1000.0) * 48000.0);
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void AlesisQs61Processor::uiSetKey(int midiNote, bool down, int velocity) {
@@ -1175,7 +2149,7 @@ void AlesisQs61Processor::uiSetKey(int midiNote, bool down, int velocity) {
     cmd.type = CmdType::KeyState;
     cmd.arg1 = midiNote;
     cmd.arg2 = down ? std::clamp(velocity, 1, 127) : -1;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void AlesisQs61Processor::uiSetMasterVolume(float v) {
@@ -1219,20 +2193,17 @@ void AlesisQs61Processor::uiSetFxMix(float v) {
 void AlesisQs61Processor::uiAuditionChord() {
     UiCmd cmd;
     cmd.type = CmdType::AuditionChord;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void AlesisQs61Processor::uiReset(bool coldReset) {
     // Execute heavy 1.29s H8/510 boot sequence off the audio thread so processBlock() never stalls!
     std::lock_guard<std::mutex> lock(boardMutex_);
-    for (auto& tb : timedButtons_) tb.active = false;
-    for (auto& tn : timedNoteOffs_) tn.active = false;
-    uiKeys_.fill(false);
-    midiKeys_.fill(false);
+    resetBoardRuntimeStateLocked(coldReset);
+    setNeutralPanelControlsLocked();
     board_.reset(!coldReset);
-    syncPanelFromParametersLocked();
     if (board_.romLoaded) {
-        board_.runMs(1100.0);
+        board_.runBootWithNeutralPanel(1100.0);
         if (coldReset) {
             board_.setButton(qs61::ButtonId::NUM_0, true);
             board_.runMs(70.0);
@@ -1240,19 +2211,27 @@ void AlesisQs61Processor::uiReset(bool coldReset) {
             board_.runMs(120.0);
         }
     }
+    syncPanelFromParametersLocked();
     publishUiSnapshotLocked();
 }
 
 void AlesisQs61Processor::allNotesOff() {
     UiCmd cmd;
     cmd.type = CmdType::Panic;
-    uiCmdFifo_.push(cmd);
+    pushUiCmd(cmd);
 }
 
 void AlesisQs61Processor::runMsDirect(double ms) {
     std::lock_guard<std::mutex> lock(boardMutex_);
     drainUiCommandsLocked();
     board_.runMs(ms);
+    if (postBootSyncFrames_ > 0 && board_.romLoaded) {
+        postBootSyncFrames_ -= static_cast<int>(std::lround((ms / 1000.0) * board_.nativeSampleRateHz()));
+        if (postBootSyncFrames_ <= 0) {
+            postBootSyncFrames_ = 0;
+            syncPanelFromParametersLocked();
+        }
+    }
     publishUiSnapshotLocked();
 }
 
@@ -1404,8 +2383,20 @@ suite::HardwareRomInfo AlesisQs61Processor::buildHardwareRomInfo() const {
 }
 
 void AlesisQs61Processor::rebuildPatchManagerBanks() {
+    bool hasRom = false;
+    std::string qcardNameCopy;
+    std::array<std::array<std::string, 128>, 5> decodedNames;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        hasRom = board_.romLoaded;
+        qcardNameCopy = qcardFileName_;
+        decodeAllBankNamesLocked(board_, decodedNames);
+    }
+    refreshProgramNameCache(decodedNames, hasRom);
+
     std::vector<suite::BankRecord> banks;
-    auto addHwBank = [&](const juce::String& id, const juce::String& name, suite::BankKind kind, int count, int origIdx, bool ro) {
+    auto addHwBank = [&](const juce::String& id, const juce::String& name, suite::BankKind kind,
+                         int count, int origIdx, int bankMsb, bool ro, const std::array<std::string, 128>* hwNames) {
         suite::BankRecord b;
         b.id = id;
         b.name = name;
@@ -1419,8 +2410,12 @@ void AlesisQs61Processor::rebuildPatchManagerBanks() {
             r.bankId = id;
             r.bankIndex = origIdx;
             r.slotIndex = i;
-            r.name = name + " " + juce::String(i).paddedLeft('0', 3);
-            r.stdCategory = (i < 16) ? "Keys" : (i < 32 ? "Strings" : (i < 48 ? "Brass" : (i < 64 ? "Bass" : (i < 96 ? "Pad" : "Lead"))));
+            if (hwNames != nullptr && i < 128 && !(*hwNames)[static_cast<size_t>(i)].empty()) {
+                r.name = juce::String((*hwNames)[static_cast<size_t>(i)]);
+            } else {
+                r.name = name + " " + juce::String(i).paddedLeft('0', 3);
+            }
+            r.stdCategory = inferQs61Category(bankMsb, i, r.name);
             r.readOnly = ro;
             r.contentHash = suite::fnv1a64(r.uri.toRawUTF8(), r.uri.getNumBytesAsUTF8());
             b.patches.push_back(std::move(r));
@@ -1428,14 +2423,15 @@ void AlesisQs61Processor::rebuildPatchManagerBanks() {
         banks.push_back(std::move(b));
     };
 
-    addHwBank("preset_1", "Preset 1 (ROM)", suite::BankKind::HardwareRom, 128, 0, true);
-    addHwBank("preset_2", "Preset 2 (ROM)", suite::BankKind::HardwareRom, 128, 1, true);
-    addHwBank("preset_3", "Preset 3 (ROM)", suite::BankKind::HardwareRom, 128, 2, true);
-    addHwBank("user_sram", "User Bank (SRAM)", suite::BankKind::HardwareRom, 128, 3, false);
-    const juce::String qcardTitle = qcardFileName_.empty()
+    addHwBank("preset_1", "Preset 1 (ROM)", suite::BankKind::HardwareRom, 128, 0, 1, true, &decodedNames[1]);
+    addHwBank("preset_2", "Preset 2 (ROM)", suite::BankKind::HardwareRom, 128, 1, 2, true, &decodedNames[2]);
+    addHwBank("preset_3", "Preset 3 (ROM)", suite::BankKind::HardwareRom, 128, 2, 3, true, &decodedNames[3]);
+    addHwBank("genmidi", "GenMIDI (ROM)", suite::BankKind::HardwareRom, 128, 3, 4, true, &decodedNames[4]);
+    addHwBank("user_sram", "User Bank (SRAM)", suite::BankKind::HardwareRom, 128, 4, 0, false, &decodedNames[0]);
+    const juce::String qcardTitle = qcardNameCopy.empty()
         ? juce::String("QCard Slot (Empty)")
-        : juce::String("QCard: ") + juce::String(qcardFileName_);
-    addHwBank("qcard_slot", qcardTitle, suite::BankKind::Cartridge, 128, 4, true);
+        : juce::String("QCard: ") + juce::String(qcardNameCopy);
+    addHwBank("qcard_slot", qcardTitle, suite::BankKind::Cartridge, 128, 5, 5, true, nullptr);
 
     auto scanUserFolder = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder, int idx) {
         suite::BankRecord b;
@@ -1469,9 +2465,9 @@ void AlesisQs61Processor::rebuildPatchManagerBanks() {
         banks.push_back(std::move(b));
     };
 
-    scanUserFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), 5);
+    scanUserFolder("user_default", "User Patches", userBanksRoot_.getChildFile("User"), 6);
     if (userBanksRoot_.isDirectory()) {
-        int idx = 6;
+        int idx = 7;
         for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false)) {
             if (sub.getFileName() == "User") continue;
             scanUserFolder("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
@@ -1504,17 +2500,9 @@ bool AlesisQs61Processor::loadPatchRecord(const suite::PatchRecord& rec) {
         else if (rec.bankId == "preset_1") bankMsb = 1;
         else if (rec.bankId == "preset_2") bankMsb = 2;
         else if (rec.bankId == "preset_3") bankMsb = 3;
+        else if (rec.bankId == "genmidi") bankMsb = 4;
         else if (rec.bankId == "qcard_slot") bankMsb = 5;
-        if (bankMsb >= 0) {
-            UiCmd bs;
-            bs.type = CmdType::MidiShort;
-            bs.bytes[0] = 0xB0;
-            bs.bytes[1] = 0x00;
-            bs.bytes[2] = static_cast<uint8_t>(bankMsb & 0x7F);
-            bs.byteLen = 3;
-            uiCmdFifo_.push(bs);
-        }
-        setCurrentProgram(rec.slotIndex);
+        setCurrentBankAndProgram(bankMsb, rec.slotIndex);
         patchManager_.recordRecent(rec.uri);
         patchDirty_.store(false, std::memory_order_relaxed);
         return true;
@@ -1525,39 +2513,93 @@ bool AlesisQs61Processor::loadPatchRecord(const suite::PatchRecord& rec) {
 juce::MemoryBlock AlesisQs61Processor::capturePatchStateBlock() {
     juce::MemoryBlock mb;
     auto root = std::make_unique<juce::XmlElement>("QS61Patch");
-    root->setAttribute("program", currentProgram_.load(std::memory_order_relaxed));
+    const int bank = currentBank_.load(std::memory_order_relaxed);
+    const int prog = currentProgram_.load(std::memory_order_relaxed);
+    root->setAttribute("bank", bank);
+    root->setAttribute("program", prog);
     if (auto px = apvts_.copyState().createXml()) root->addChildElement(px.release());
+
+    if (bank == 0) {
+        std::array<uint8_t, kProgramStride> userBytes{};
+        bool hasUserBytes = false;
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            const size_t off = kSramUserBank + static_cast<size_t>(std::clamp(prog, 0, 127)) * kProgramStride;
+            if (board_.romLoaded && off + kProgramStride <= board_.sram.size()) {
+                std::memcpy(userBytes.data(), board_.sram.data() + off, kProgramStride);
+                hasUserBytes = std::any_of(userBytes.begin(), userBytes.end(), [](uint8_t v) { return v != 0u; });
+            }
+        }
+        if (hasUserBytes) {
+            root->setAttribute("userProgB64", bytesToBase64(userBytes.data(), userBytes.size()));
+        }
+    }
+
     copyXmlToBinary(*root, mb);
     return mb;
 }
 
 void AlesisQs61Processor::applyPatchStateBlock(const juce::MemoryBlock& mb, bool preserveLocked) {
     if (mb.getSize() == 0) return;
-    if (auto root = getXmlFromBinary(mb.getData(), static_cast<int>(mb.getSize()))) {
-        std::vector<std::pair<juce::String, float>> lockedVals;
-        if (preserveLocked) {
-            for (auto* p : getParameters()) {
-                if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
-                    const auto id = ranged->getParameterID();
-                    if (midiCc_.isLocked(id) || (extSettings_.rt.lockMasterSection && id == "master_vol"))
-                        lockedVals.emplace_back(id, ranged->getValue());
+    auto root = getXmlFromBinary(mb.getData(), static_cast<int>(mb.getSize()));
+    if (!root) return;
+
+    std::vector<std::pair<juce::String, float>> lockedVals;
+    if (preserveLocked) {
+        for (auto* p : getParameters()) {
+            if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p)) {
+                const auto id = ranged->getParameterID();
+                if (midiCc_.isLocked(id) || (extSettings_.rt.lockMasterSection && id == "master_vol")) {
+                    lockedVals.emplace_back(id, ranged->getValue());
                 }
             }
         }
-        if (auto* px = root->getChildByName(apvts_.state.getType())) {
-            restoringState_.store(true, std::memory_order_relaxed);
-            apvts_.replaceState(juce::ValueTree::fromXml(*px));
-            for (const auto& [id, normVal] : lockedVals) {
-                if (auto* p = apvts_.getParameter(id))
-                    p->setValueNotifyingHost(normVal);
+    }
+    if (auto* px = root->getChildByName(apvts_.state.getType())) {
+        restoringState_.store(true, std::memory_order_relaxed);
+        apvts_.replaceState(juce::ValueTree::fromXml(*px));
+        for (const auto& [id, normVal] : lockedVals) {
+            if (auto* p = apvts_.getParameter(id)) {
+                p->setValueNotifyingHost(normVal);
             }
-            restoringState_.store(false, std::memory_order_relaxed);
         }
-        const int prog = root->getIntAttribute("program", currentProgram_.load(std::memory_order_relaxed));
-        setCurrentProgram(prog);
+        restoringState_.store(false, std::memory_order_relaxed);
+    }
+
+    const int curBank = currentBank_.load(std::memory_order_relaxed);
+    const int curProg = currentProgram_.load(std::memory_order_relaxed);
+    const int bank = std::clamp(root->getIntAttribute("bank", curBank), 0, 127);
+    const int prog = std::clamp(root->getIntAttribute("program", curProg), 0, 127);
+    const bool bankOrProgChanged = (bank != curBank || prog != curProg);
+
+    std::vector<uint8_t> userProgBuf;
+    base64ToBytes(root->getStringAttribute("userProgB64"), userProgBuf);
+
+    bool userProgChanged = false;
+    {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        syncPanelFromParametersLocked();
+        if (bank == 0 && userProgBuf.size() == kProgramStride) {
+            const size_t off = kSramUserBank + static_cast<size_t>(prog) * kProgramStride;
+            if (off + kProgramStride <= board_.sram.size()
+                && std::memcmp(board_.sram.data() + off, userProgBuf.data(), kProgramStride) != 0) {
+                std::memcpy(board_.sram.data() + off, userProgBuf.data(), kProgramStride);
+                userProgChanged = true;
+                if (board_.romLoaded && !bankOrProgChanged) {
+                    std::vector<uint8_t> syx;
+                    board_.buildProgramSysexDump(static_cast<uint8_t>(prog), syx);
+                    board_.sendMidi(syx.data(), syx.size());
+                }
+            }
+        }
+        syncChangedApvtsRtLocked();
         publishUiSnapshotLocked();
+    }
+
+    if (bankOrProgChanged) {
+        setCurrentBankAndProgram(bank, prog);
+    }
+    if (userProgChanged) {
+        rebuildPatchManagerBanks();
     }
 }
 
@@ -1635,9 +2677,13 @@ bool AlesisQs61Processor::importPatchFile(const juce::File& file) {
     if (ext == ".syx") {
         juce::MemoryBlock mb;
         if (!file.loadFileAsData(mb) || mb.getSize() < 8) return false;
-        std::lock_guard<std::mutex> lock(boardMutex_);
-        const bool ok = board_.importSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
-        publishUiSnapshotLocked();
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(boardMutex_);
+            ok = board_.importSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
+            publishUiSnapshotLocked();
+        }
+        if (ok) rebuildPatchManagerBanks();
         return ok;
     }
     if (ext == ".qs61patch" || ext == ".xml") {
@@ -1648,9 +2694,13 @@ bool AlesisQs61Processor::importPatchFile(const juce::File& file) {
         }
         return false;
     }
-    if (ext == ".bin" || ext == ".rom" || ext == ".zip") {
-        if (file.getSize() >= 0x400000) return loadSampleRomFile(file);
-        return loadFirmwareFile(file, false);
+    if (hasRomExtension(ext) || ext == ".zip") {
+        const bool isLargeSrom = (ext == ".zip")
+                               ? isSampleRomArchive(file)
+                               : (file.getSize() >= kSampleRomArchiveThreshold);
+        if (isLargeSrom) return loadSampleRomFile(file);
+        if (loadFirmwareFile(file, false)) return true;
+        return loadSampleRomFile(file);
     }
     return false;
 }
@@ -1682,21 +2732,29 @@ bool AlesisQs61Processor::exportPatchPackZip(const juce::File& dst) const {
 }
 
 bool AlesisQs61Processor::exportNvramBackup(const juce::File& dst) const {
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    return dst.replaceWithData(board_.sram.data(), board_.sram.size());
+    std::vector<uint8_t> sramCopy;
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        sramCopy = board_.sram;
+    }
+    return dst.replaceWithData(sramCopy.data(), sramCopy.size());
 }
 
 bool AlesisQs61Processor::importNvramBackup(const juce::File& src) {
     juce::MemoryBlock mb;
     if (!src.loadFileAsData(mb) || mb.getSize() != qs61::Qs61Board::kSramSize) return false;
-    std::lock_guard<std::mutex> lock(boardMutex_);
-    std::memcpy(board_.sram.data(), mb.getData(), mb.getSize());
-    if (board_.romLoaded) {
-        board_.reset(true);
-        board_.runMs(600.0);
-        syncPanelFromParametersLocked();
+    {
+        std::lock_guard<std::mutex> lock(boardMutex_);
+        std::memcpy(board_.sram.data(), mb.getData(), mb.getSize());
+        if (board_.romLoaded) {
+            resetBoardRuntimeStateLocked(false);
+            setNeutralPanelControlsLocked();
+            board_.resetForBoot(true, 600.0);
+            syncPanelFromParametersLocked();
+        }
+        publishUiSnapshotLocked();
     }
-    publishUiSnapshotLocked();
+    rebuildPatchManagerBanks();
     return true;
 }
 
@@ -1775,40 +2833,108 @@ void AlesisQs61Processor::copyActiveAbSlot() {
 juce::File AlesisQs61Processor::renderPreviewWav() {
     const auto dst = juce::File::getSpecialLocation(juce::File::tempDirectory)
                          .getChildFile("OpenAM-QS61-Preview.wav");
-    constexpr int kRate = 48000;
-    constexpr int kTotal = kRate * 2;
-    juce::AudioBuffer<float> buf(2, kTotal);
-    buf.clear();
+
+    bool romLoaded = false;
+    std::vector<uint8_t> romCopy;
+    std::vector<uint8_t> sramCopy;
+    std::shared_ptr<const std::vector<uint8_t>> sromCopy;
+    bool sromLe = false;
+    float masterVol = 0.85f;
+    float sliderA = 0.0f;
+    float sliderB = 0.0f;
+    float sliderC = 0.0f;
+    float sliderD = 0.5f;
+    float fxWet = 1.0f;
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
-        if (board_.romLoaded) {
-            board_.keyDown(60, 110);
-            board_.keyDown(64, 105);
-            board_.keyDown(67, 100);
-            board_.renderAudio48k(buf.getWritePointer(0), buf.getWritePointer(1), kRate);
-            board_.keyUp(60, 64);
-            board_.keyUp(64, 64);
-            board_.keyUp(67, 64);
-            board_.renderAudio48k(buf.getWritePointer(0) + kRate, buf.getWritePointer(1) + kRate, kRate);
-        } else {
-            static constexpr double kFreqs[4] = { 261.63, 329.63, 392.00, 493.88 };
-            for (int i = 0; i < kTotal; ++i) {
-                const double t = static_cast<double>(i) / static_cast<double>(kRate);
-                const double env = std::exp(-t * 1.8) * (1.0 - std::exp(-t * 120.0));
-                double s = 0.0;
-                for (double f : kFreqs) s += 0.16 * std::sin(6.283185307179586 * f * t);
-                buf.setSample(0, i, static_cast<float>(s * env));
-                buf.setSample(1, i, static_cast<float>(s * env));
-            }
+        romLoaded = board_.romLoaded;
+        if (romLoaded) {
+            romCopy = board_.rom;
+            sramCopy = board_.sram;
+            sromCopy = cachedSromBytes_;
+            sromLe = cachedSromLittleEndian_;
+            masterVol = board_.panel.masterVolume;
+            sliderA = board_.panel.sliderA;
+            sliderB = board_.panel.sliderB;
+            sliderC = board_.panel.sliderC;
+            sliderD = board_.panel.sliderD;
+            fxWet = board_.fxAsic.fxWetScale;
         }
     }
+
+    int wavRate = 48000;
+    juce::AudioBuffer<float> buf;
+    if (romLoaded) {
+        auto tmp = std::make_unique<qs61::Qs61Board>();
+        if (sromCopy && !sromCopy->empty()) {
+            tmp->loadSampleRom(sromCopy->data(), sromCopy->size(), sromLe);
+        }
+        const bool hasSram = (sramCopy.size() == qs61::Qs61Board::kSramSize);
+        if (hasSram) {
+            std::memcpy(tmp->sram.data(), sramCopy.data(), sramCopy.size());
+        }
+        tmp->loadRom(romCopy.data(), romCopy.size(), hasSram);
+        tmp->setTurboMidi(true);
+        tmp->runBootWithNeutralPanel(hasSram ? 600.0 : 1100.0);
+        tmp->soundRom.prewarmCorePianoZones();
+        tmp->panel.masterVolume = masterVol;
+        tmp->panel.sliderA = sliderA;
+        tmp->panel.sliderB = sliderB;
+        tmp->panel.sliderC = sliderC;
+        tmp->panel.sliderD = sliderD;
+        tmp->fxAsic.fxWetScale = fxWet;
+        tmp->fxAsic.clearAudioState();
+
+        wavRate = std::max(8000, static_cast<int>(std::lround(tmp->nativeSampleRateHz())));
+        const int total = wavRate * 2;
+        buf.setSize(2, total, false, true, false);
+        tmp->noteOnMidi(60, 110, 0);
+        tmp->noteOnMidi(64, 105, 0);
+        tmp->noteOnMidi(67, 100, 0);
+        tmp->renderAudio48k(buf.getWritePointer(0), buf.getWritePointer(1), wavRate);
+        tmp->noteOffMidi(60, 0);
+        tmp->noteOffMidi(64, 0);
+        tmp->noteOffMidi(67, 0);
+        tmp->renderAudio48k(buf.getWritePointer(0) + wavRate, buf.getWritePointer(1) + wavRate, wavRate);
+
+        float peak = 0.0f;
+        for (int ch = 0; ch < 2; ++ch) {
+            float* ptr = buf.getWritePointer(ch);
+            for (int i = 0; i < total; ++i) {
+                if (!std::isfinite(ptr[i])) ptr[i] = 0.0f;
+                peak = std::max(peak, std::fabs(ptr[i]));
+            }
+        }
+        if (peak > 1e-4f) {
+            const float gain = std::min(4.0f, 0.89125f / peak); // Normalize to -1 dBFS (max +12 dB boost)
+            for (int ch = 0; ch < 2; ++ch) {
+                float* ptr = buf.getWritePointer(ch);
+                for (int i = 0; i < total; ++i) {
+                    ptr[i] = std::clamp(ptr[i] * gain, -0.99f, 0.99f);
+                }
+            }
+        }
+    } else {
+        const int total = wavRate * 2;
+        buf.setSize(2, total, false, true, false);
+        static constexpr double kFreqs[4] = { 261.63, 329.63, 392.00, 493.88 };
+        for (int i = 0; i < total; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(wavRate);
+            const double env = std::exp(-t * 1.8) * (1.0 - std::exp(-t * 120.0));
+            double s = 0.0;
+            for (double f : kFreqs) s += 0.16 * std::sin(2.0 * kPi * f * t);
+            buf.setSample(0, i, static_cast<float>(s * env));
+            buf.setSample(1, i, static_cast<float>(s * env));
+        }
+    }
+
     if (dst.existsAsFile()) dst.deleteFile();
     juce::WavAudioFormat wav;
     std::unique_ptr<juce::OutputStream> os = dst.createOutputStream();
     if (!os) return {};
-    auto opts = juce::AudioFormatWriterOptions().withSampleRate(kRate).withNumChannels(2).withBitsPerSample(24);
+    auto opts = juce::AudioFormatWriterOptions().withSampleRate(wavRate).withNumChannels(2).withBitsPerSample(24);
     if (auto writer = wav.createWriterFor(os, opts)) {
-        writer->writeFromAudioSampleBuffer(buf, 0, kTotal);
+        writer->writeFromAudioSampleBuffer(buf, 0, buf.getNumSamples());
         return dst;
     }
     return {};

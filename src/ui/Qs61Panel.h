@@ -11,6 +11,11 @@
 
 namespace qs61ui {
 
+bool hasRomImageExtension(const juce::String& lowerNameOrExt);
+bool pressQwertyKey(const juce::KeyPress& key, std::array<bool, 128>& notesDown, AlesisQs61Processor& proc);
+bool syncQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc);
+void releaseQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc);
+
 /**
  * Hardware-Authentic Alesis QS6.1 Front Panel, 61-Key Velocity Keyboard,
  * Integrated VSTi Studio Utility Bar, Drag-and-Drop ROM Loader, and
@@ -40,6 +45,7 @@ public:
         return inspectorVisible_ ? (base + (kExpandedH - kCompactH)) : base;
     }
     void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
+    void releaseAllQwertyNotes();
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
     void refreshSnapshot();
     void setPreviewSnapshot(const AlesisQs61Processor::UiSnapshot& snap);
@@ -55,6 +61,7 @@ public:
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
 
+    void focusLost(FocusChangeType cause) override;
     bool keyPressed(const juce::KeyPress& key) override;
     bool keyStateChanged(bool isKeyDown) override;
 
@@ -63,6 +70,7 @@ public:
     void fileDragEnter(const juce::StringArray& files, int x, int y) override;
     void fileDragExit(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
+    void loadDroppedFile(const juce::File& file);
 
 private:
     struct HwButtonGeo {
@@ -114,7 +122,6 @@ private:
     void handleUtilAction(const juce::String& id);
     void openFirmwareChooser();
     void openSampleRomChooser();
-    void loadDroppedFile(const juce::File& file);
 
     AlesisQs61Processor& proc_;
     AlesisQs61Processor::UiSnapshot snap_;
