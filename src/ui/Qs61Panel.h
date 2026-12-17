@@ -122,6 +122,7 @@ private:
     void handleUtilAction(const juce::String& id);
     void openFirmwareChooser();
     void openSampleRomChooser();
+    void showSampleRomContextMenu();
 
     AlesisQs61Processor& proc_;
     AlesisQs61Processor::UiSnapshot snap_;

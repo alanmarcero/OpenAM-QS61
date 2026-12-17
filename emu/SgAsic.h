@@ -29,6 +29,10 @@ struct SgVoiceState {
     float lastSample = 0.0f;
     const SynthWaveCacheEntry* cachedWave = nullptr;
     uint32_t cachedGen = 0;
+    double overridePos = 0.0;
+    bool overrideHasLooped = false;
+    bool overrideInitialized = false;
+    bool lpFineActive = false; // Set when firmware cmd 0x88 observes pos >= loopStart (adds dw1[15:8])
 };
 
 struct SgVoiceSnap {

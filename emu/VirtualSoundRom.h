@@ -1,9 +1,18 @@
 #pragma once
 
+#include "SoundFontBank.h"
+#include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <list>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace qs61 {
@@ -109,49 +118,114 @@ struct VirtualZoneInfo {
     std::string name;
     WaveTimbre timbre = WaveTimbre::AnalogSaw;
     double rootMidi = 60.0; // Exact root note + fine/256 for zero-detune pitch lock
+    int8_t lpFine = 0;      // Signed dw1[15:8] loop fine-tune (1/256 st added by firmware once pos >= loopStart)
+    uint8_t epromGain = 0;  // Raw dw1[7:2] (0..63) normalization gain for EPROM override zones
+    uint8_t keyLo = 0;
+    uint8_t keyHi = 127;
+    double maxUpSemitones = 0.0; // Worst-case upward transposition inside this key split
     uint32_t startAddr = 0;
     uint32_t loopStart = 0;
     uint32_t endAddr = 0;
     bool isOneShot = false;
     bool stereoRight = false;
+    bool isEpromOverride = false;
+    bool softVelocity = false;
     int variation = 0;
+
+    // Optional SoundFont 2 binding (Option A) for zero-copy O(1) lookup
+    bool hasSf2Zone = false;
+    bool sf2NeedsOverride = false;
+    Sf2Zone sf2Zone{};
+    double sf2EffectiveRoot = 60.0;
+    float sf2GainScale = 1.0f;
 };
 
 struct SynthWaveCacheEntry {
     std::vector<int16_t> samples;
+    const int16_t* externalPtr = nullptr; // Zero-copy view into SoundFontBank::sampleData() when non-null
     uint32_t baseAddr = 0;
     int length = 0;
     int loopStartOffset = 0;
     int loopLength = 0;
     bool isOneShot = false;
+    float gainScale = 1.0f;
+
+    // Optional playback override (used only when !hasExternalRom() && addr < 0x800000,
+    // for SF2-backed EPROM overrides, oversized >262k SF2 zones, and non-integer-period EPROM short loops).
+    bool hasPlaybackOverride = false;
+    const int16_t* overrideSamples = nullptr; // nullptr => use entry.samples.data()
+    uint32_t overrideLen = 0;
+    uint32_t overrideLoopStart = 0;
+    uint32_t overrideLoopEnd = 0;
+    bool overrideIsOneShot = false;
+    double overridePitchScale = 1.0;    // Compensates (epromRootMidi -> sf2EffectiveRoot)
+    double overrideLoopPitchUndo = 1.0; // 2^(-lpFine / (256*12)) applied once firmware adds lpFine
+    float overrideGain = 1.0f;
 };
 
 /**
- * Alesis QS6.1 16 MB Sound ROM Subsystem
+ * Alesis QS6.1 16 MB Sound ROM & QCard Slot A/B Subsystem
  *
- * Supports:
+ * Internal address space (0x000000..0x7FFFFF) priority order:
  *  1. External 16 MB hardware Sound ROM dump (raw 16-bit PCM & headers).
- *  2. Built-in Multi-Zone Virtual 16 MB Sound ROM:
- *     - Parses real EPROM-embedded override multisample headers (0x010002..0x010743, including
- *       the 20-zone GrndPianoR, VibesWave, NylonGuitr, Harp, Flute, Soft Chirp, Soft Rez, etc.)
- *       so every embedded zone synthesizes at its exact hardware root note + fine tune.
- *     - Builds a spec-compliant 1-based multi-zone Alesis Sound ROM directory from EPROM
- *       0x010744/0x010784 with up to 8 keyzones per wave and 2+ second physically-modeled,
- *       modal, Karplus-Strong, FM, and analog 48 kHz PCM waveforms.
+ *  2. Loaded SoundFont 2 (.sf2) bank mapped via Qs61WaveMap (zero-copy PCM).
+ *  3. Built-in multi-zone synthesized Virtual Sound ROM fallback (with bounded
+ *     LRU cache and optional off-audio-thread background synthesis).
+ *
+ * External PCMCIA QCard slots (strictly bounds-checked, never wrapped):
+ *  - Slot 0 (Card A): 0x800000..0xBFFFFF (up to 4M 16-bit words = 8 MB).
+ *  - Slot 1 (Card B): 0xC00000..0xFFFFFF (up to 4M 16-bit words = 8 MB).
  */
 class Qs61SoundRom {
 public:
+    static constexpr uint32_t kInternalWordLimit = 0x800000u;
+    static constexpr uint32_t kCardAWordBase = 0x800000u;
+    static constexpr uint32_t kCardBWordBase = 0xC00000u;
+    static constexpr uint32_t kCardWordLimit = 0x400000u;
+    static constexpr uint32_t kAddressWordLimit = 0x1000000u;
+    static constexpr size_t kMaxCacheEntries = 512u;
+
     std::string hintCategory;
     int virtualWaveCount = 0;
 
     Qs61SoundRom();
+    ~Qs61SoundRom();
+
+    Qs61SoundRom(const Qs61SoundRom&) = delete;
+    Qs61SoundRom& operator=(const Qs61SoundRom&) = delete;
+    Qs61SoundRom(Qs61SoundRom&&) = delete;
+    Qs61SoundRom& operator=(Qs61SoundRom&&) = delete;
+
+    static constexpr uint64_t makeZoneKey(uint32_t startAddr, uint32_t endAddr) noexcept {
+        return (static_cast<uint64_t>(startAddr & 0xFFFFFFu) << 32)
+             | static_cast<uint64_t>(endAddr & 0xFFFFFFu);
+    }
 
     void buildVirtualDirectoryFromEprom(const uint8_t* eprom, size_t epromSize);
     void prewarmCorePianoZones();
+    void prewarmForProgram(const std::vector<uint64_t>& keys);
+    bool isReady(uint64_t key) const;
+    bool isReady(uint32_t startAddr, uint32_t endAddr) const;
+    void setAllowSyncSynthesis(bool allow);
+    bool allowSyncSynthesis() const noexcept { return allowSyncSynthesis_; }
+    void waitForPendingSynthesis();
+
     void loadExternalRom(const uint8_t* bytes, size_t len, bool littleEndian = false);
     void unloadExternalRom();
-    bool hasExternalRom() const { return !externalRom_.empty() && externalSampleCount_ > 0; }
-    uint32_t cacheGeneration() const { return cacheGeneration_; }
+    bool hasExternalRom() const noexcept { return internalExtRom_.sampleCount > 0u; }
+
+    bool loadQCard(int slot, const uint8_t* bytes, size_t len, bool littleEndian = false);
+    void unloadQCard(int slot);
+    bool hasQCard(int slot) const noexcept;
+
+    bool loadSoundFontFile(const std::string& path);
+    bool loadSoundFontMemory(const uint8_t* data, size_t len);
+    void unloadSoundFont();
+    bool hasSoundFont() const noexcept { return sf2_.isLoaded(); }
+    const std::string& soundFontName() const noexcept { return sf2_.bankName(); }
+
+    uint32_t cacheGeneration() const noexcept { return cacheGeneration_.load(std::memory_order_acquire); }
+    size_t cacheSize() const noexcept { return lruList_.size(); }
     void clearCache();
 
     uint32_t readWord32(uint32_t addr24) const;
@@ -159,40 +233,132 @@ public:
     const SynthWaveCacheEntry* resolveVirtualWave(uint32_t startAddr, uint32_t loopStart, uint32_t endAddr, bool isOneShot);
     float readSample(int sampleIndex, uint32_t startAddr, uint32_t loopStart, uint32_t endAddr, bool isOneShot);
 
-    static inline float readFromEntry(const SynthWaveCacheEntry& entry, uint32_t sampleIndex) {
+    static inline float readFromEntry(const SynthWaveCacheEntry& entry, uint32_t sampleIndex) noexcept {
         const int rel = static_cast<int>(sampleIndex) - static_cast<int>(entry.baseAddr);
         if (rel < 0) return 0.0f;
-        if (rel < entry.length) {
-            return static_cast<float>(entry.samples[static_cast<size_t>(rel)]) * (1.0f / 32768.0f);
+        const int16_t* data = (entry.externalPtr != nullptr) ? entry.externalPtr : entry.samples.data();
+        if (data == nullptr || entry.length <= 0) return 0.0f;
+        int idx = rel;
+        if (idx >= entry.length) {
+            if (entry.isOneShot || entry.loopLength <= 0) return 0.0f;
+            idx = entry.loopStartOffset
+                + ((rel - entry.loopStartOffset) % entry.loopLength + entry.loopLength) % entry.loopLength;
+            if (idx < 0 || idx >= entry.length) return 0.0f;
         }
-        if (!entry.isOneShot && entry.loopLength > 0) {
-            const int loopRel = ((rel - entry.loopStartOffset) % entry.loopLength + entry.loopLength) % entry.loopLength;
-            return static_cast<float>(entry.samples[static_cast<size_t>(entry.loopStartOffset + loopRel)]) * (1.0f / 32768.0f);
-        }
-        return 0.0f;
+        return static_cast<float>(data[static_cast<size_t>(idx)]) * (entry.gainScale * (1.0f / 32768.0f));
     }
 
 private:
-    void parseEpromEmbeddedHeaders(const uint8_t* eprom, size_t epromSize);
+    struct RomBank {
+        std::vector<uint8_t> bytes;
+        size_t sampleCount = 0;
+        bool littleEndian = false;
+    };
+
+    struct ZoneRange {
+        uint32_t lo = 0;
+        uint32_t hi = 0;
+        uint64_t key = 0;
+    };
+
+    struct CacheNode {
+        uint64_t key = 0;
+        SynthWaveCacheEntry entry;
+    };
+
+    struct SynthJob {
+        uint64_t key = 0;
+        uint32_t epoch = 0;
+        WaveTimbre timbre = WaveTimbre::AnalogSaw;
+        double rootMidi = 60.0;
+        double midKey = 60.0;
+        int8_t lpFine = 0;
+        uint8_t epromGain = 0;
+        double maxUpSemitones = 0.0;
+        uint32_t baseAddr = 0;
+        uint32_t startAddr = 0;
+        uint32_t loopStart = 0;
+        uint32_t endAddr = 0;
+        bool isOneShot = false;
+        bool stereoRight = false;
+        bool isEpromOverride = false;
+        bool softVelocity = false;
+        uint32_t seed = 0;
+    };
+
+    struct CompletedJob {
+        uint64_t key = 0;
+        uint32_t epoch = 0;
+        SynthWaveCacheEntry entry;
+    };
+
+    void rebuildVirtualDirectory();
+    void parseEpromEmbeddedHeaders(const uint8_t* eprom, size_t epromSize,
+                                   std::unordered_set<uint16_t>& outOverrideWaveIds);
+    void registerZone(VirtualZoneInfo info);
+    const VirtualZoneInfo* findZone(uint32_t startAddr, uint32_t loopStart, uint32_t endAddr) const;
+    SynthWaveCacheEntry buildSf2Entry(const VirtualZoneInfo& zone) const;
+    SynthJob makeSynthJob(uint64_t key, uint32_t startAddr, uint32_t loopStart,
+                          uint32_t endAddr, bool isOneShot, const VirtualZoneInfo* zone) const;
+    const SynthWaveCacheEntry* insertCacheEntry(uint64_t key, SynthWaveCacheEntry&& entry);
+    void drainReadyQueue(bool blocking);
+    void resetAsyncQueues();
+    void ensureWorkerStarted();
+    void workerLoop();
+    void prewarmZoneInfo(const VirtualZoneInfo& zone);
     WaveTimbre inferTimbreFromHint(uint32_t startAddr, bool isOneShot) const;
+
+    static SynthWaveCacheEntry executeSynthJob(const SynthJob& job);
     static void synthesizeZone(
         std::vector<int16_t>& out,
         WaveTimbre timbre,
         double rootMidi,
+        double midKey,
+        int8_t lpFine,
+        double maxUpSemitones,
         int loopStartOff,
         int loopLen,
         bool isOneShot,
         bool stereoRight,
+        bool isEpromOverride,
+        bool softVelocity,
+        uint8_t epromGain,
         uint32_t seed);
 
-    std::vector<uint8_t> externalRom_;
-    bool externalLittleEndian_ = false;
-    size_t externalSampleCount_ = 0;
+    static uint32_t readBankWord32(const RomBank& bank, uint32_t wordOffset, uint32_t maxWords) noexcept;
+    static float readBankSample(const RomBank& bank, uint32_t wordOffset, uint32_t maxWords) noexcept;
+    static void bumpGeneration(std::atomic<uint32_t>& gen) noexcept;
+
+    RomBank internalExtRom_{};
+    std::array<RomBank, 2> cardRom_{};
+    std::vector<uint8_t> epromCopy_;
+    SoundFontBank sf2_;
 
     std::vector<uint16_t> virtualHeaderWords_;
-    std::unordered_map<uint32_t, VirtualZoneInfo> virtualZonesByStart_;
-    std::unordered_map<uint32_t, SynthWaveCacheEntry> synthCache_;
-    uint32_t cacheGeneration_ = 1;
+    std::unordered_map<uint64_t, VirtualZoneInfo> virtualZonesByKey_;
+    std::unordered_map<uint64_t, uint64_t> loopEndToZoneKey_;
+    std::vector<ZoneRange> zoneRanges_;
+
+    std::list<CacheNode> lruList_;
+    std::unordered_map<uint64_t, std::list<CacheNode>::iterator> cacheIndex_;
+    std::unordered_set<uint64_t> localPendingKeys_;
+    std::atomic<uint32_t> cacheGeneration_{ 1u };
+    // Default true for headless callers, unit tests, and offline preview renders;
+    // RT audio hosts call setAllowSyncSynthesis(false) to avoid stalling the audio thread.
+    bool allowSyncSynthesis_ = true;
+
+    mutable std::mutex queueMutex_;
+    std::condition_variable queueCv_;
+    std::condition_variable doneCv_;
+    std::deque<SynthJob> pendingQueue_;
+    std::deque<CompletedJob> readyQueue_;
+    std::unordered_set<uint64_t> inFlightKeys_;
+    std::unordered_set<uint64_t> readyKeys_;
+    std::atomic<uint32_t> readyCount_{ 0u };
+    std::atomic<uint32_t> workEpoch_{ 1u };
+    int activeWorkerJobs_ = 0;
+    bool stopWorker_ = false;
+    std::thread workerThread_;
 };
 
 } // namespace qs61

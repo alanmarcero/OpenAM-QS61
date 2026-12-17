@@ -114,6 +114,52 @@ void Qs61Board::unloadSampleRom() {
     sgAsic.invalidateVoiceCaches();
 }
 
+bool Qs61Board::loadQCard(int slot, const uint8_t* bytes, size_t len, bool littleEndian) {
+    if (!soundRom.loadQCard(slot, bytes, len, littleEndian)) {
+        return false;
+    }
+    if (slot == 0) panel.cardAPresent = true;
+    if (slot == 1) panel.cardBPresent = true;
+    sgAsic.invalidateVoiceCaches();
+    return true;
+}
+
+void Qs61Board::unloadQCard(int slot) {
+    soundRom.unloadQCard(slot);
+    if (slot == 0) panel.cardAPresent = false;
+    if (slot == 1) panel.cardBPresent = false;
+    sgAsic.invalidateVoiceCaches();
+}
+
+bool Qs61Board::hasQCard(int slot) const noexcept {
+    return soundRom.hasQCard(slot);
+}
+
+bool Qs61Board::loadSoundFontFile(const std::string& path) {
+    const bool ok = soundRom.loadSoundFontFile(path);
+    sgAsic.invalidateVoiceCaches();
+    return ok;
+}
+
+bool Qs61Board::loadSoundFontMemory(const uint8_t* data, size_t len) {
+    const bool ok = soundRom.loadSoundFontMemory(data, len);
+    sgAsic.invalidateVoiceCaches();
+    return ok;
+}
+
+void Qs61Board::unloadSoundFont() {
+    soundRom.unloadSoundFont();
+    sgAsic.invalidateVoiceCaches();
+}
+
+bool Qs61Board::hasSoundFont() const noexcept {
+    return soundRom.hasSoundFont();
+}
+
+const std::string& Qs61Board::soundFontName() const noexcept {
+    return soundRom.soundFontName();
+}
+
 void Qs61Board::reset(bool preserveSram) {
     if (!preserveSram) {
         std::fill(sram.begin(), sram.end(), uint8_t(0));

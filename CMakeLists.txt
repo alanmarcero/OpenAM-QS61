@@ -24,14 +24,17 @@ enable_testing()
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OpenAMSuite.cmake)
 
 # Pure C++17 hardware emulator core (zero JUCE dependency)
+find_package(Threads REQUIRED)
 add_library(qs61_core STATIC
     emu/H8510.cpp
     emu/H8510Periph.cpp
     emu/H8510Disasm.cpp
+    emu/SoundFontBank.cpp
     emu/VirtualSoundRom.cpp
     emu/SgAsic.cpp
     emu/FxAsic.cpp
     emu/Qs61Board.cpp)
+target_link_libraries(qs61_core PUBLIC Threads::Threads)
 set_target_properties(qs61_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_include_directories(qs61_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

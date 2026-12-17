@@ -211,9 +211,9 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); };
     cb.onImportFiles = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Import Alesis QS6.1 Patches / SysEx / QCard / ROM",
+            "Import Alesis QS6.1 Patches / SysEx / QCard / ROM / SoundFont",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
-            "*.syx;*.qs61patch;*.bin;*.rom;*.img;*.srom;*.zip");
+            "*.syx;*.qs61patch;*.bin;*.rom;*.img;*.srom;*.sf2;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems,
                                   [this](const juce::FileChooser& fc) {
                                       for (const auto& f : fc.getResults()) importOrLoadFile(f);
@@ -289,8 +289,8 @@ void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
     auto romInfo = processor_.buildHardwareRomInfo();
     romInfo.onBrowseRom = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Select Alesis QS6.1 Firmware EPROM / 16 MB Sound ROM / QCard (.bin / .rom / .img / .srom / .zip)",
-            juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.bin;*.rom;*.img;*.srom;*.zip");
+            "Select Alesis QS6.1 Firmware EPROM / 16 MB Sound ROM / SoundFont / QCard (.bin / .rom / .img / .srom / .sf2 / .zip)",
+            juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.bin;*.rom;*.img;*.srom;*.sf2;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                                   [this](const juce::FileChooser& fc) {
                                       const auto f = fc.getResult();
@@ -357,7 +357,7 @@ void AlesisQs61Editor::paintOverChildren(juce::Graphics& g) {
     g.drawRoundedRectangle(b, 10.0f, 2.5f);
     g.setFont(juce::Font(juce::FontOptions(22.0f).withStyle("Bold")));
     g.setColour(juce::Colours::white);
-    g.drawText("DROP ALESIS QS6.1 ROM / SROM / QCARD (.BIN / .ZIP) OR SYSEX (.SYX)",
+    g.drawText("DROP ALESIS QS6.1 ROM / SROM / SF2 / QCARD (.BIN / .SF2 / .ZIP) OR SYSEX (.SYX)",
                b.toNearestInt(), juce::Justification::centred);
 }
 
@@ -379,7 +379,7 @@ void AlesisQs61Editor::resized() {
 void AlesisQs61Editor::importOrLoadFile(const juce::File& file) {
     if (!file.existsAsFile()) return;
     const auto ext = file.getFileExtension().toLowerCase();
-    if (qs61ui::hasRomImageExtension(ext) || ext == ".zip") {
+    if (qs61ui::hasRomImageExtension(ext) || ext == ".zip" || ext == ".sf2") {
         panel_.loadDroppedFile(file);
         return;
     }
@@ -400,7 +400,7 @@ void AlesisQs61Editor::scheduleAutoAudition() {
 bool AlesisQs61Editor::isInterestedInFileDrag(const juce::StringArray& files) {
     for (const auto& f : files) {
         const auto ext = juce::File(f).getFileExtension().toLowerCase();
-        if (qs61ui::hasRomImageExtension(ext) || ext == ".zip" || ext == ".syx" || ext == ".qs61patch") {
+        if (qs61ui::hasRomImageExtension(ext) || ext == ".zip" || ext == ".syx" || ext == ".qs61patch" || ext == ".sf2") {
             return true;
         }
     }

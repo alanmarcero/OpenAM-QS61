@@ -23,5 +23,9 @@ Thumbs.db
 *.zip
 *.syx
 *.wav
+*.sf2
+*.SF2
+*.sf3
+*.SF3
 roms/
 samples/

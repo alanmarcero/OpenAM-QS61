@@ -3,6 +3,8 @@
 #include "emu/H8510Intc.h"
 #include "emu/H8510Periph.h"
 #include "emu/Qs61Board.h"
+#include "emu/Qs61WaveMap.h"
+#include "emu/SoundFontBank.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -551,6 +553,410 @@ void testSgAndFxNoRomRegressions() {
     }
 }
 
+void pushU16Le(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+}
+
+void pushS16Le(std::vector<uint8_t>& out, int16_t v) {
+    uint16_t raw = 0u;
+    std::memcpy(&raw, &v, sizeof(raw));
+    pushU16Le(out, raw);
+}
+
+void pushU32Le(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+}
+
+void pushFixedName20(std::vector<uint8_t>& out, const char* name) {
+    const size_t len = std::min<size_t>(std::strlen(name), 20u);
+    out.insert(out.end(), name, name + len);
+    out.insert(out.end(), 20u - len, uint8_t(0));
+}
+
+std::vector<uint8_t> makeRiffChunk(const char tag[4], const std::vector<uint8_t>& body) {
+    std::vector<uint8_t> c;
+    c.reserve(8u + body.size() + 1u);
+    c.insert(c.end(), tag, tag + 4);
+    pushU32Le(c, static_cast<uint32_t>(body.size()));
+    c.insert(c.end(), body.begin(), body.end());
+    if ((body.size() & 1u) != 0u) c.push_back(0u);
+    return c;
+}
+
+std::vector<uint8_t> makeRiffList(const char outer[4], const char listType[4],
+                                  const std::vector<std::vector<uint8_t>>& children) {
+    std::vector<uint8_t> body(listType, listType + 4);
+    for (const auto& ch : children) body.insert(body.end(), ch.begin(), ch.end());
+    return makeRiffChunk(outer, body);
+}
+
+void appendGen(std::vector<uint8_t>& buf, uint16_t oper, uint16_t amount) {
+    pushU16Le(buf, oper);
+    pushU16Le(buf, amount);
+}
+
+void appendGenS16(std::vector<uint8_t>& buf, uint16_t oper, int16_t amount) {
+    pushU16Le(buf, oper);
+    pushS16Le(buf, amount);
+}
+
+void appendGenRange(std::vector<uint8_t>& buf, uint16_t oper, uint8_t lo, uint8_t hi) {
+    pushU16Le(buf, oper);
+    buf.push_back(lo);
+    buf.push_back(hi);
+}
+
+void appendShdr(std::vector<uint8_t>& shdr, const char* name, uint32_t start, uint32_t end,
+                uint32_t loopStart, uint32_t loopEnd, uint32_t rate,
+                uint8_t origPitch, int8_t pitchCorr, uint16_t sampleType) {
+    pushFixedName20(shdr, name);
+    pushU32Le(shdr, start);
+    pushU32Le(shdr, end);
+    pushU32Le(shdr, loopStart);
+    pushU32Le(shdr, loopEnd);
+    pushU32Le(shdr, rate);
+    shdr.push_back(origPitch);
+    shdr.push_back(static_cast<uint8_t>(pitchCorr));
+    pushU16Le(shdr, 0u); // sampleLink
+    pushU16Le(shdr, sampleType);
+}
+
+void appendBag(std::vector<uint8_t>& bag, uint16_t genNdx) {
+    pushU16Le(bag, genNdx);
+    pushU16Le(bag, 0u); // modNdx
+}
+
+void appendPhdr(std::vector<uint8_t>& phdr, const char* name, uint16_t preset, uint16_t bank, uint16_t bagNdx) {
+    pushFixedName20(phdr, name);
+    pushU16Le(phdr, preset);
+    pushU16Le(phdr, bank);
+    pushU16Le(phdr, bagNdx);
+    pushU32Le(phdr, 0u);
+    pushU32Le(phdr, 0u);
+    pushU32Le(phdr, 0u);
+}
+
+void appendInst(std::vector<uint8_t>& inst, const char* name, uint16_t bagNdx) {
+    pushFixedName20(inst, name);
+    pushU16Le(inst, bagNdx);
+}
+
+struct SyntheticSf2Parts {
+    std::vector<uint8_t> smpl;
+    std::vector<uint8_t> phdr;
+    std::vector<uint8_t> pbag;
+    std::vector<uint8_t> pgen;
+    std::vector<uint8_t> inst;
+    std::vector<uint8_t> ibag;
+    std::vector<uint8_t> igen;
+    std::vector<uint8_t> shdr;
+};
+
+SyntheticSf2Parts makeValidSyntheticSf2Parts() {
+    SyntheticSf2Parts p{};
+    for (int i = 0; i < 64; ++i) pushS16Le(p.smpl, 16384);  // sample 0 (mono): +0.5
+    for (int i = 0; i < 64; ++i) pushS16Le(p.smpl, -8192);  // sample 1 (left): -0.25
+    for (int i = 0; i < 64; ++i) pushS16Le(p.smpl, 8192);   // sample 2 (right): +0.25
+
+    appendShdr(p.shdr, "MonoLoop", 0u, 64u, 8u, 56u, 44100u, 60u, -5, 1u);
+    appendShdr(p.shdr, "StereoL", 64u, 128u, 64u, 128u, 44100u, 64u, 0, 4u);
+    appendShdr(p.shdr, "StereoR", 128u, 192u, 128u, 192u, 44100u, 64u, 0, 2u);
+    appendShdr(p.shdr, "EOS", 0u, 0u, 0u, 0u, 0u, 0u, 0, 0u);
+
+    // Instrument 0: global sampleModes=1, fineTune=+7; local zone 0 (mono) & zone 1 (disjoint vel dropped)
+    appendBag(p.ibag, 0u);
+    appendGen(p.igen, 54u, 1u);     // global sampleModes = loop
+    appendGenS16(p.igen, 52u, 7);   // global fineTune = +7
+    appendBag(p.ibag, 2u);
+    appendGenRange(p.igen, 43u, 48u, 72u); // keyRange 48..72
+    appendGenRange(p.igen, 44u, 20u, 100u); // velRange 20..100
+    appendGenS16(p.igen, 58u, 62);  // overridingRootKey = 62
+    appendGenS16(p.igen, 51u, -2);  // coarseTune = -2
+    appendGen(p.igen, 53u, 0u);     // sampleId = 0
+    appendBag(p.ibag, 7u);
+    appendGenRange(p.igen, 44u, 0u, 10u); // disjoint with preset velRange 50..127 -> dropped
+    appendGen(p.igen, 53u, 0u);
+    // Instrument 1: stereo L/R pair (sampleModes=0)
+    appendBag(p.ibag, 9u);
+    appendGen(p.igen, 53u, 1u);
+    appendBag(p.ibag, 10u);
+    appendGen(p.igen, 53u, 2u);
+    appendBag(p.ibag, 11u);
+    appendGen(p.igen, 0u, 0u); // terminal gen
+
+    appendInst(p.inst, "TestInst", 0u);
+    appendInst(p.inst, "StereoInst", 3u);
+    appendInst(p.inst, "EOI", 5u);
+
+    // Preset (0, 5): global coarseTune=+3, fineTune=+10; local keyRange 36..60, velRange 50..127 -> inst 0
+    appendBag(p.pbag, 0u);
+    appendGenS16(p.pgen, 51u, 3);   // global coarseTune = +3 (total +1)
+    appendGenS16(p.pgen, 52u, 10);  // global fineTune = +10 (total 10 + 7 - 5 = +12)
+    appendBag(p.pbag, 2u);
+    appendGenRange(p.pgen, 43u, 36u, 60u);
+    appendGenRange(p.pgen, 44u, 50u, 127u);
+    appendGen(p.pgen, 41u, 0u);     // instrument 0
+    // Preset (0, 6): stereo inst 1
+    appendBag(p.pbag, 5u);
+    appendGen(p.pgen, 41u, 1u);
+    appendBag(p.pbag, 6u);
+    appendGen(p.pgen, 0u, 0u); // terminal gen
+
+    appendPhdr(p.phdr, "TestPreset", 5u, 0u, 0u);
+    appendPhdr(p.phdr, "StereoPreset", 6u, 0u, 2u);
+    appendPhdr(p.phdr, "EOP", 0u, 0u, 3u);
+    return p;
+}
+
+std::vector<uint8_t> assembleSf2(const SyntheticSf2Parts& p, const char* bankName = "UnitBank",
+                                 bool includeShdr = true, bool dupSmpl = false) {
+    std::vector<uint8_t> inam(bankName, bankName + std::strlen(bankName) + 1u);
+    auto info = makeRiffList("LIST", "INFO", { makeRiffChunk("INAM", inam) });
+    std::vector<std::vector<uint8_t>> sdtaChildren = { makeRiffChunk("smpl", p.smpl) };
+    if (dupSmpl) sdtaChildren.push_back(makeRiffChunk("smpl", p.smpl));
+    auto sdta = makeRiffList("LIST", "sdta", sdtaChildren);
+    std::vector<std::vector<uint8_t>> pdtaChildren = {
+        makeRiffChunk("phdr", p.phdr), makeRiffChunk("pbag", p.pbag), makeRiffChunk("pgen", p.pgen),
+        makeRiffChunk("inst", p.inst), makeRiffChunk("ibag", p.ibag), makeRiffChunk("igen", p.igen)
+    };
+    if (includeShdr) pdtaChildren.push_back(makeRiffChunk("shdr", p.shdr));
+    auto pdta = makeRiffList("LIST", "pdta", pdtaChildren);
+    return makeRiffList("RIFF", "sfbk", { info, sdta, pdta });
+}
+
+void testSoundFontBankParsingAndBounds() {
+    const auto validParts = makeValidSyntheticSf2Parts();
+    const auto valid = assembleSf2(validParts);
+
+    qs61::SoundFontBank bank;
+    EXPECT_TRUE(bank.loadFromMemory(valid.data(), valid.size()));
+    EXPECT_TRUE(bank.isLoaded());
+    EXPECT_TRUE(bank.bankName() == "UnitBank");
+    EXPECT_EQ(bank.sampleCount(), 192u);
+    EXPECT_EQ(bank.presetCount(), 2u);
+    EXPECT_TRUE(std::fabs(bank.readSample(0u) - 0.5f) < 1e-6f);
+    EXPECT_TRUE(std::fabs(bank.readSample(64u) - (-0.25f)) < 1e-6f);
+    EXPECT_TRUE(bank.readSample(192u) == 0.0f);
+    EXPECT_TRUE(bank.readSample(0xFFFFFFFFu) == 0.0f);
+
+    const auto* zones = bank.findPresetZones(0u, 5u, false);
+    EXPECT_TRUE(zones != nullptr && zones->size() == 1u);
+    if (zones != nullptr && zones->size() == 1u) {
+        const auto& z = (*zones)[0];
+        EXPECT_EQ(z.keyLo, 48u);
+        EXPECT_EQ(z.keyHi, 60u);
+        EXPECT_EQ(z.velLo, 50u);
+        EXPECT_EQ(z.velHi, 100u);
+        EXPECT_EQ(z.rootKey, 62u);
+        EXPECT_EQ(z.coarseTune, 1);
+        EXPECT_EQ(z.fineTuneCents, 12);
+        EXPECT_EQ(z.sampleRate, 44100u);
+        EXPECT_EQ(z.start, 0u);
+        EXPECT_EQ(z.end, 64u);
+        EXPECT_EQ(z.loopStart, 8u);
+        EXPECT_EQ(z.loopEnd, 56u);
+        EXPECT_EQ(z.sampleModes, 1u);
+    }
+    const auto leftZones = bank.selectZones(0u, 6u, false);
+    const auto rightZones = bank.selectZones(0u, 6u, true);
+    EXPECT_EQ(leftZones.size(), 1u);
+    EXPECT_EQ(rightZones.size(), 1u);
+    EXPECT_EQ(leftZones[0].start, 64u);
+    EXPECT_EQ(rightZones[0].start, 128u);
+
+    // Malformed / truncated / overflowing inputs must return false cleanly and leave bank unloaded
+    EXPECT_TRUE(!bank.loadFromMemory(nullptr, 100u) && !bank.isLoaded());
+    EXPECT_TRUE(!bank.loadFromMemory(valid.data(), 0u));
+    EXPECT_TRUE(!bank.loadFromMemory(valid.data(), 11u));
+    EXPECT_TRUE(!bank.loadFromFile("/nonexistent/openam_qs61_missing.sf2"));
+
+    auto badFourCc = valid;
+    badFourCc[8] = 'W'; badFourCc[9] = 'A'; badFourCc[10] = 'V'; badFourCc[11] = 'E';
+    EXPECT_TRUE(!bank.loadFromMemory(badFourCc.data(), badFourCc.size()));
+
+    auto badRiffLen = valid;
+    badRiffLen[4] = 0xFFu; badRiffLen[5] = 0xFFu; badRiffLen[6] = 0xFFu; badRiffLen[7] = 0xFFu;
+    EXPECT_TRUE(!bank.loadFromMemory(badRiffLen.data(), badRiffLen.size()));
+
+    auto tinyRiff = valid;
+    tinyRiff[4] = 2u; tinyRiff[5] = 0u; tinyRiff[6] = 0u; tinyRiff[7] = 0u;
+    EXPECT_TRUE(!bank.loadFromMemory(tinyRiff.data(), tinyRiff.size()));
+
+    auto badListLen = valid;
+    badListLen[16] = 0xFFu; badListLen[17] = 0xFFu; badListLen[18] = 0xFFu; badListLen[19] = 0xFFu;
+    EXPECT_TRUE(!bank.loadFromMemory(badListLen.data(), badListLen.size()));
+
+    for (size_t cut = 0u; cut < valid.size(); cut += (cut < 64u || cut + 64u > valid.size()) ? 1u : 17u) {
+        EXPECT_TRUE(!bank.loadFromMemory(valid.data(), cut) && !bank.isLoaded());
+    }
+
+    auto oddSmpl = validParts;
+    oddSmpl.smpl.push_back(0xAAu);
+    const auto oddBuf = assembleSf2(oddSmpl);
+    EXPECT_TRUE(!bank.loadFromMemory(oddBuf.data(), oddBuf.size()));
+
+    const auto dupBuf = assembleSf2(validParts, "Dup", true, true);
+    EXPECT_TRUE(!bank.loadFromMemory(dupBuf.data(), dupBuf.size()));
+
+    const auto noShdr = assembleSf2(validParts, "NoShdr", false, false);
+    EXPECT_TRUE(!bank.loadFromMemory(noShdr.data(), noShdr.size()));
+
+    auto unalignedPhdr = validParts;
+    unalignedPhdr.phdr.push_back(0u);
+    const auto unalignedBuf = assembleSf2(unalignedPhdr);
+    EXPECT_TRUE(!bank.loadFromMemory(unalignedBuf.data(), unalignedBuf.size()));
+
+    auto nonMono = validParts;
+    nonMono.phdr[76u + 24u] = 1u; // phdr bagNdx [0, 2, 1] -> non-monotonic
+    nonMono.phdr[76u + 25u] = 0u;
+    const auto nonMonoBuf = assembleSf2(nonMono);
+    EXPECT_TRUE(!bank.loadFromMemory(nonMonoBuf.data(), nonMonoBuf.size()));
+
+    // Overflowing sample bounds and coarse offset are safely skipped without OOB read
+    auto oobParts = validParts;
+    oobParts.shdr[24u] = 0xFFu; oobParts.shdr[25u] = 0xFFu; oobParts.shdr[26u] = 0xFFu; oobParts.shdr[27u] = 0x7Fu;
+    const auto oobBuf = assembleSf2(oobParts);
+    EXPECT_TRUE(bank.loadFromMemory(oobBuf.data(), oobBuf.size()));
+    EXPECT_TRUE(bank.findPresetZones(0u, 5u, false) == nullptr);
+
+    auto coarseOob = validParts;
+    // Replace inst 0 local overridingRootKey (igen[4]) with startAddrsCoarseOffset = 32767
+    coarseOob.igen[16u] = 4u; coarseOob.igen[17u] = 0u;
+    coarseOob.igen[18u] = 0xFFu; coarseOob.igen[19u] = 0x7Fu;
+    const auto coarseBuf = assembleSf2(coarseOob);
+    EXPECT_TRUE(bank.loadFromMemory(coarseBuf.data(), coarseBuf.size()));
+    EXPECT_TRUE(bank.findPresetZones(0u, 5u, false) == nullptr);
+    bank.unload();
+    EXPECT_TRUE(!bank.isLoaded() && bank.sampleCount() == 0u && bank.presetCount() == 0u);
+}
+
+void testQs61WaveMapCatalog() {
+    const auto g1w8 = qs61::lookupQs61Wave(1, 8);
+    EXPECT_TRUE(std::strstr(g1w8.name, "Marimba") == nullptr);
+    EXPECT_EQ(g1w8.timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::Xylophone));
+    EXPECT_EQ(g1w8.gmProgram, 13u);
+
+    const auto g2w18 = qs61::lookupQs61Wave(2, 18);
+    EXPECT_EQ(g2w18.timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::OrganB3Perc));
+    EXPECT_TRUE(g2w18.timbreHint != static_cast<uint8_t>(qs61::WaveTimbre::Accordion));
+    EXPECT_EQ(g2w18.gmProgram, 17u);
+    for (int w = 1; w <= 25; ++w) {
+        EXPECT_TRUE(qs61::lookupQs61Wave(2, w).timbreHint != static_cast<uint8_t>(qs61::WaveTimbre::Accordion));
+    }
+
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 5).gmProgram, 26u);
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 5).timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::CleanGuitar));
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 6).gmProgram, 27u);
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 6).timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::CleanGuitar));
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 13).gmProgram, 30u);
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 13).timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::DistGuitar));
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 14).gmProgram, 30u);
+    EXPECT_EQ(qs61::lookupQs61Wave(3, 14).timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::DistGuitar));
+
+    const auto* ovPwr = qs61::lookupQs61OverrideWave("PwrH/MGtr2");
+    EXPECT_TRUE(ovPwr != nullptr);
+    if (ovPwr != nullptr) {
+        EXPECT_EQ(ovPwr->gmProgram, 30u);
+        EXPECT_EQ(ovPwr->timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::DistGuitar));
+        EXPECT_TRUE(ovPwr->timbreHint != static_cast<uint8_t>(qs61::WaveTimbre::Harp));
+    }
+    EXPECT_TRUE(qs61::lookupQs61OverrideWave("NotAnOv   ") == nullptr);
+    EXPECT_TRUE(qs61::lookupQs61OverrideWave(nullptr) == nullptr);
+
+    struct GroupCount { int id; int count; };
+    const GroupCount kGroups[25] = {
+        { 0, 50 }, { 1, 21 }, { 2, 25 }, { 3, 28 }, { 4, 34 }, { 5, 15 }, { 6, 9 }, { 7, 19 },
+        { 8, 51 }, { 9, 69 }, { 10, 14 }, { 11, 9 }, { 12, 16 }, { 13, 82 }, { 14, 61 }, { 15, 73 },
+        { 24, 90 }, { 48, 41 }, { 49, 43 }, { 50, 32 }, { 51, 31 }, { 52, 41 }, { 53, 83 }, { 54, 72 }, { 61, 90 }
+    };
+    int total = 0;
+    for (const auto& gc : kGroups) {
+        EXPECT_EQ(qs61::lookupQs61Wave(gc.id, 0).timbreHint, static_cast<uint8_t>(qs61::WaveTimbre::SilentNull));
+        for (int w = 1; w <= gc.count; ++w) {
+            const auto spec = qs61::lookupQs61Wave(gc.id, w);
+            EXPECT_TRUE(spec.name != nullptr && spec.name[0] != '\0' && std::strlen(spec.name) <= 10u);
+            EXPECT_TRUE(spec.gmBank == 0u || spec.gmBank == 128u);
+            EXPECT_TRUE(spec.gmProgram <= 127u);
+            EXPECT_TRUE(spec.drumNote >= -1 && spec.drumNote <= 127);
+            EXPECT_TRUE(spec.timbreHint <= static_cast<uint8_t>(qs61::WaveTimbre::SilentNull));
+            ++total;
+        }
+    }
+    EXPECT_EQ(total, 1099);
+    EXPECT_EQ(qs61::lookupQs61Wave(16, 1).gmProgram, 81u);
+    EXPECT_EQ(qs61::lookupQs61Wave(0, 51).gmProgram, 81u);
+}
+
+void testQCardSlotIsolationAndPriority() {
+    qs61::Qs61Board board;
+    const auto sf2Buf = assembleSf2(makeValidSyntheticSf2Parts());
+    EXPECT_TRUE(board.loadSoundFontMemory(sf2Buf.data(), sf2Buf.size()));
+    EXPECT_TRUE(board.hasSoundFont());
+
+    std::vector<uint8_t> intBe(0x2000, 0u);
+    intBe[0] = 0x40u; intBe[1] = 0x00u; // +0.5
+    intBe[2] = 0x20u; intBe[3] = 0x00u; // +0.25
+    board.loadSampleRom(intBe.data(), intBe.size(), false);
+    EXPECT_TRUE(board.soundRom.hasExternalRom() && board.hasSoundFont());
+    EXPECT_EQ(board.soundRom.readWord32(0u), 0x40002000u);
+    EXPECT_TRUE(std::fabs(board.soundRom.readExternalSample(0u) - 0.5f) < 1e-6f);
+
+    // Unloaded Card A/B and out-of-range addresses must not wrap to internal SROM
+    EXPECT_TRUE(!board.hasQCard(0) && !board.hasQCard(1));
+    EXPECT_TRUE(!board.panel.cardAPresent && !board.panel.cardBPresent);
+    EXPECT_TRUE(board.soundRom.readExternalSample(0x800000u) == 0.0f);
+    EXPECT_EQ(board.soundRom.readWord32(0x800000u), 0xFFFFFFFFu);
+    EXPECT_TRUE(board.soundRom.readExternalSample(0xC00000u) == 0.0f);
+    EXPECT_EQ(board.soundRom.readWord32(0xC00000u), 0xFFFFFFFFu);
+    EXPECT_TRUE(board.soundRom.readExternalSample(0x1000000u) == 0.0f);
+    EXPECT_TRUE(board.soundRom.readExternalSample(0xFFFFFFFFu) == 0.0f);
+
+    // Card A (BE, -0.25) mounts independently without overwriting internal SROM
+    std::vector<uint8_t> cardA(0x1000, 0u);
+    cardA[0] = 0xE0u; cardA[1] = 0x00u;
+    cardA[2] = 0x10u; cardA[3] = 0x00u;
+    EXPECT_TRUE(!board.loadQCard(-1, cardA.data(), cardA.size(), false));
+    EXPECT_TRUE(!board.loadQCard(2, cardA.data(), cardA.size(), false));
+    EXPECT_TRUE(!board.loadQCard(0, nullptr, cardA.size(), false));
+    EXPECT_TRUE(!board.loadQCard(0, cardA.data(), 1u, false));
+    EXPECT_TRUE(board.loadQCard(0, cardA.data(), cardA.size(), false));
+    EXPECT_TRUE(board.hasQCard(0) && board.panel.cardAPresent && !board.panel.cardBPresent);
+    EXPECT_TRUE(std::fabs(board.soundRom.readExternalSample(0u) - 0.5f) < 1e-6f);
+    EXPECT_TRUE(std::fabs(board.soundRom.readExternalSample(0x800000u) - (-0.25f)) < 1e-6f);
+    EXPECT_EQ(board.soundRom.readWord32(0x800000u), 0xE0001000u);
+    EXPECT_TRUE(board.soundRom.readExternalSample(0x800800u) == 0.0f); // past end of 4 KB Card A
+    EXPECT_TRUE(board.soundRom.readExternalSample(0xC00000u) == 0.0f);
+
+    // Card B (LE, +0.125) mounts independently
+    std::vector<uint8_t> cardB(0x1000, 0u);
+    cardB[0] = 0x00u; cardB[1] = 0x10u;
+    cardB[2] = 0x00u; cardB[3] = 0xF0u;
+    EXPECT_TRUE(board.loadQCard(1, cardB.data(), cardB.size(), true));
+    EXPECT_TRUE(board.hasQCard(1) && board.panel.cardBPresent);
+    EXPECT_EQ(board.soundRom.readWord32(0xC00000u), 0x1000F000u);
+    EXPECT_TRUE(std::fabs(board.soundRom.readExternalSample(0xC00000u) - 0.125f) < 1e-6f);
+
+    // Unloading Card A clears only Card A; unloading external SROM keeps SF2 mounted
+    board.unloadQCard(0);
+    EXPECT_TRUE(!board.hasQCard(0) && !board.panel.cardAPresent);
+    EXPECT_TRUE(board.soundRom.readExternalSample(0x800000u) == 0.0f);
+    EXPECT_TRUE(std::fabs(board.soundRom.readExternalSample(0u) - 0.5f) < 1e-6f);
+    EXPECT_TRUE(std::fabs(board.soundRom.readExternalSample(0xC00000u) - 0.125f) < 1e-6f);
+
+    // SG ASIC reads Card B directly even when internal external SROM is unloaded (SF2 active)
+    board.unloadSampleRom();
+    EXPECT_TRUE(!board.soundRom.hasExternalRom() && board.hasSoundFont());
+    qs61::AlesisSgAsic sg(board.soundRom);
+    sg.write8(3, 0u);
+    writeSg24(sg, 0x08u, 0xC00000u);
+    sg.write8(2, 0x98u);
+    EXPECT_EQ(static_cast<uint16_t>((sg.read8(6) << 8) | sg.read8(7)), 0x1000u);
+}
+
 } // namespace
 
 int main() {
@@ -562,9 +968,12 @@ int main() {
     testCpuCornerCases();
     testPeriphAndPanelCornerCases();
     testSgAndFxNoRomRegressions();
+    testSoundFontBankParsingAndBounds();
+    testQs61WaveMapCatalog();
+    testQCardSlotIsolationAndPriority();
 
     if (gFailures == 0) {
-        std::printf("test_h8510: ALL 8 TESTS PASSED\n");
+        std::printf("test_h8510: ALL 11 TESTS PASSED\n");
         return 0;
     }
     std::printf("test_h8510: %d FAILURES\n", gFailures);
