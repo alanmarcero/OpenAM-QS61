@@ -509,6 +509,25 @@ int main() {
             EXPECT_TRUE(maxAfter == 0.0f);
             EXPECT_TRUE(!fx.muted && fx.regs[0x03] == 0x5Au && std::fabs(fx.reverbMix - 0.72f) < 1e-6f);
         }
+        // Regression: SG ASIC cmd 0x08 (startAddr) updates isOneShot even when written after loopStart/endAddr
+        {
+            qs61::Qs61SoundRom srom;
+            qs61::AlesisSgAsic sg(srom);
+            auto writeLatch = [&](uint32_t v) {
+                sg.write8(5, static_cast<uint8_t>((v >> 16) & 0xFFu));
+                sg.write8(6, static_cast<uint8_t>((v >> 8) & 0xFFu));
+                sg.write8(7, static_cast<uint8_t>(v & 0xFFu));
+            };
+            sg.write8(1, 0x00u); // voice 0
+            writeLatch(0x002000u); sg.write8(2, 0x08u); // startAddr = 0x2000 (> actualEnd 0x1000)
+            writeLatch(0x000FFEu); sg.write8(2, 0x09u); // loopStart = 0x0FFE (loopLen = 2 <= 12)
+            writeLatch((0u - 0x001000u) & 0xFFFFFFu); sg.write8(2, 0x0Au); // actualEnd = 0x1000 (span = 0)
+            EXPECT_TRUE(!sg.voices[0].isOneShot);
+            writeLatch(0x000800u); sg.write8(2, 0x08u); // startAddr = 0x0800 -> span = 0x800, isOneShot must become true
+            EXPECT_TRUE(sg.voices[0].isOneShot);
+            writeLatch(0x002000u); sg.write8(2, 0x08u); // startAddr = 0x2000 -> span = 0, isOneShot must become false
+            EXPECT_TRUE(!sg.voices[0].isOneShot);
+        }
     }
 
     if (gFailures == 0) {

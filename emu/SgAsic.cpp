@@ -105,6 +105,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             v.pos = static_cast<double>(addr);
             v.hasLooped = false;
             v.cachedWave = nullptr;
+            updateOneShotFlag(v);
             break;
         }
         case 0x88:

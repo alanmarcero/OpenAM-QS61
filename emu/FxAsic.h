@@ -100,7 +100,9 @@ private:
     std::array<float, 2048> chorusBufL_{};
     std::array<float, 2048> chorusBufR_{};
     int chorusIdx_ = 0;
-    float chorusPhase_ = 0.0f;
+    double chorusCos_ = 1.0;
+    double chorusSin_ = 0.0;
+    uint32_t chorusRenormCtr_ = 0;
 
     std::vector<float> delayBufL_;
     std::vector<float> delayBufR_;
