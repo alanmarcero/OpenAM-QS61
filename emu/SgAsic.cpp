@@ -103,6 +103,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             lastRomReadAddr = addr;
             v.startAddr = addr;
             v.pos = static_cast<double>(addr);
+            v.hasLooped = false;
             v.cachedWave = nullptr;
             break;
         }
@@ -166,6 +167,7 @@ void AlesisSgAsic::executeCommand(uint8_t cmd) {
             v.ampCur = 0.0f;
             v.filterZ1 = 0.0f;
             v.phaseInc = 0;
+            v.hasLooped = false;
             v.cachedWave = nullptr;
             break;
         case 0x42:
@@ -232,7 +234,9 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
                                           static_cast<double>(effEnd > 0u ? effEnd - 1u : 0u));
         const uint32_t idx0 = static_cast<uint32_t>(std::floor(safePos));
         const uint32_t lastIdx = effEnd > 0u ? effEnd - 1u : 0u;
-        const uint32_t idxM1 = (idx0 > v.startAddr) ? (idx0 - 1u) : v.startAddr;
+        const uint32_t idxM1 = (!v.isOneShot && v.hasLooped && idx0 == effLoopStart)
+            ? lastIdx
+            : ((idx0 > v.startAddr) ? (idx0 - 1u) : v.startAddr);
         auto nextSampleIdx = [&](uint32_t cur) -> uint32_t {
             if (cur + 1u < effEnd) return cur + 1u;
             return v.isOneShot ? lastIdx : effLoopStart;
@@ -279,6 +283,7 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
             } else {
                 const double loopSpan = static_cast<double>(std::max<uint32_t>(1u, effEnd - effLoopStart));
                 v.pos = static_cast<double>(effLoopStart) + std::fmod(v.pos - static_cast<double>(effLoopStart), loopSpan);
+                v.hasLooped = true;
             }
         }
 

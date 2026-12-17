@@ -23,6 +23,7 @@ struct SgVoiceState {
     uint8_t routeReg = 0x32; // 0x42: bits 6..4 = 7-pos stereo pan (0=L,3=C,6=R), bits 1..0 = ramp rate
     uint8_t panReg = 0x00;   // 0x43: 8-bit FX bus send level (0..255)
     bool isOneShot = false;
+    bool hasLooped = false;
     float lastSample = 0.0f;
     const SynthWaveCacheEntry* cachedWave = nullptr;
     uint32_t cachedGen = 0;

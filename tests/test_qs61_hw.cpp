@@ -452,6 +452,42 @@ int main() {
         int64_t d64 = int64_t(b64.cpu.totalCycles - c64Start);
         std::printf("[Batch] 64x1f cyc=%lld vs 1x64f cyc=%lld\n", (long long)d1, (long long)d64);
         EXPECT_TRUE(std::llabs(d1 - d64) < d64 / 4);
+
+        // Regression: Catmull-Rom idxM1 wraps to loop end (not pre-loop attack sample) after first loop wrap
+        {
+            qs61::Qs61SoundRom srom;
+            std::vector<uint8_t> pcm(2048, 0);
+            for (int i = 0; i < 16; ++i) { int16_t s = 28000; pcm[size_t(2 * i)] = uint8_t(s & 0xFF); pcm[size_t(2 * i + 1)] = uint8_t((s >> 8) & 0xFF); }
+            for (int i = 0; i < 128; ++i) {
+                int16_t s = static_cast<int16_t>(std::llround(20000.0 * std::sin(2.0 * 3.14159265358979323846 * i / 128.0)));
+                pcm[size_t(2 * (16 + i))] = uint8_t(s & 0xFF);
+                pcm[size_t(2 * (16 + i) + 1)] = uint8_t((s >> 8) & 0xFF);
+            }
+            srom.loadExternalRom(pcm.data(), pcm.size(), true);
+            qs61::AlesisSgAsic sg(srom);
+            qs61::AlesisFxAsic fx; fx.fxWetScale = 0.0f;
+            auto wr24 = [&](uint8_t cmd, uint32_t v) {
+                sg.write8(5, uint8_t((v >> 16) & 0xFF)); sg.write8(6, uint8_t((v >> 8) & 0xFF)); sg.write8(7, uint8_t(v & 0xFF)); sg.write8(2, cmd);
+            };
+            sg.write8(3, 0); wr24(0x08, 0); wr24(0x09, 16); wr24(0x0A, (0u - 144u) & 0xFFFFFFu);
+            sg.write8(6, 0x38); sg.write8(7, 0x00); sg.write8(2, 0x0C);
+            sg.write8(6, 0); sg.write8(7, 0); sg.write8(2, 0x22); sg.write8(5, 0); sg.write8(6, 0); sg.write8(2, 0x60);
+            sg.write8(6, 0xFF); sg.write8(7, 0xFF); sg.write8(2, 0x23); sg.write8(5, 0xFF); sg.write8(6, 0xFF); sg.write8(2, 0x61);
+            sg.write8(5, 0x32); sg.write8(2, 0x42); sg.write8(5, 0); sg.write8(2, 0x43);
+            sg.write8(7, 0x01); sg.write8(2, 0x10);
+            std::vector<double> out(2048);
+            for (size_t i = 0; i < out.size(); ++i) { float l, r; sg.renderSample(fx, 1.0f, l, r); out[i] = l; }
+            double maxD2 = 0.0;
+            std::vector<double> d2s;
+            for (size_t i = 512; i < 2000; ++i) {
+                double d2 = std::abs(out[i + 1] - 2.0 * out[i] + out[i - 1]);
+                d2s.push_back(d2); if (d2 > maxD2) maxD2 = d2;
+            }
+            std::sort(d2s.begin(), d2s.end());
+            double ratio = maxD2 / std::max(1e-9, d2s[d2s.size() / 2]);
+            std::printf("[LoopWrap] maxD2=%.5f ratio=%.2fx\n", maxD2, ratio);
+            EXPECT_TRUE(ratio < 5.0);
+        }
     }
 
     if (gFailures == 0) {
