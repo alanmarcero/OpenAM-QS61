@@ -1857,22 +1857,191 @@ void writeWaveHeader(std::vector<uint16_t>& words, uint32_t cursor, int groupId,
     }
 }
 
+size_t hashZoneKey(uint64_t key, size_t mask) noexcept {
+    key ^= key >> 30;
+    key *= 0xBF58476D1CE4E5B9ULL;
+    key ^= key >> 27;
+    key *= 0x94D049BB133111EBULL;
+    key ^= key >> 31;
+    return static_cast<size_t>(key) & mask;
+}
+
+constexpr bool shouldShiftBackward(size_t hole, size_t next, size_t home) noexcept {
+    return ((next > hole) && (home <= hole || home > next))
+        || ((next < hole) && (home <= hole && home > next));
+}
+
 } // namespace
 
+bool Qs61SoundRom::FixedKeySet::contains(uint64_t key) const noexcept {
+    if (key == kEmpty || slots.empty()) return false;
+    const size_t mask = slots.size() - 1u;
+    size_t idx = hashZoneKey(key, mask);
+    for (size_t probe = 0; probe < slots.size(); ++probe) {
+        const uint64_t cur = slots[idx];
+        if (cur == kEmpty) return false;
+        if (cur == key) return true;
+        idx = (idx + 1u) & mask;
+    }
+    return false;
+}
+
+void Qs61SoundRom::FixedKeySet::insert(uint64_t key) noexcept {
+    if (key == kEmpty || slots.empty()) return;
+    const size_t mask = slots.size() - 1u;
+    size_t idx = hashZoneKey(key, mask);
+    for (size_t probe = 0; probe < slots.size(); ++probe) {
+        const uint64_t cur = slots[idx];
+        if (cur == key) return;
+        if (cur == kEmpty) {
+            slots[idx] = key;
+            return;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
+void Qs61SoundRom::FixedKeySet::erase(uint64_t key) noexcept {
+    if (key == kEmpty || slots.empty()) return;
+    const size_t mask = slots.size() - 1u;
+    size_t idx = hashZoneKey(key, mask);
+    for (size_t probe = 0; probe < slots.size(); ++probe) {
+        const uint64_t cur = slots[idx];
+        if (cur == kEmpty) return;
+        if (cur == key) break;
+        idx = (idx + 1u) & mask;
+        if (probe + 1u == slots.size()) return;
+    }
+    // Backward-shift deletion keeps probe chains intact without tombstones.
+    size_t hole = idx;
+    size_t next = (hole + 1u) & mask;
+    for (size_t step = 0; step < slots.size() && slots[next] != kEmpty; ++step) {
+        const size_t home = hashZoneKey(slots[next], mask);
+        if (shouldShiftBackward(hole, next, home)) {
+            slots[hole] = slots[next];
+            hole = next;
+        }
+        next = (next + 1u) & mask;
+    }
+    slots[hole] = kEmpty;
+}
+
 Qs61SoundRom::Qs61SoundRom()
-    : virtualHeaderWords_(kVirtualHeaderWordCount, 0u) {}
+    : virtualHeaderWords_(kVirtualHeaderWordCount, 0u),
+      cacheSlots_(kMaxCacheEntries),
+      cacheHash_(kCacheHashSize, -1),
+      pendingRing_(kMaxPendingJobs) {
+    localCompleted_.reserve(kMaxPendingJobs);
+    localRetire_.reserve(kMaxPendingJobs);
+    readyQueue_.reserve(kMaxPendingJobs);
+    retireQueue_.reserve(kMaxPendingJobs);
+    initCachePool();
+}
 
 Qs61SoundRom::~Qs61SoundRom() {
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         stopWorker_ = true;
         workEpoch_.fetch_add(1u, std::memory_order_acq_rel);
-        pendingQueue_.clear();
+        pendingHead_ = 0u;
+        pendingTail_ = 0u;
+        pendingCount_ = 0u;
         inFlightKeys_.clear();
     }
     queueCv_.notify_all();
     if (workerThread_.joinable()) {
         workerThread_.join();
+    }
+    localRetire_.clear();
+    retireQueue_.clear();
+}
+
+void Qs61SoundRom::initCachePool() noexcept {
+    lruHead_ = -1;
+    lruTail_ = -1;
+    freeHead_ = 0;
+    cacheCount_ = 0u;
+    std::fill(cacheHash_.begin(), cacheHash_.end(), static_cast<int16_t>(-1));
+    for (size_t i = 0; i < cacheSlots_.size(); ++i) {
+        cacheSlots_[i] = CacheSlot{};
+        cacheSlots_[i].next = (i + 1u < cacheSlots_.size()) ? static_cast<int16_t>(i + 1u) : static_cast<int16_t>(-1);
+    }
+}
+
+int16_t Qs61SoundRom::findCacheSlot(uint64_t key) const noexcept {
+    const size_t mask = cacheHash_.size() - 1u;
+    size_t idx = hashZoneKey(key, mask);
+    for (size_t probe = 0; probe < cacheHash_.size(); ++probe) {
+        const int16_t slot = cacheHash_[idx];
+        if (slot < 0) return -1;
+        if (cacheSlots_[static_cast<size_t>(slot)].key == key) return slot;
+        idx = (idx + 1u) & mask;
+    }
+    return -1;
+}
+
+void Qs61SoundRom::insertCacheHash(uint64_t key, int16_t slotIdx) noexcept {
+    const size_t mask = cacheHash_.size() - 1u;
+    size_t idx = hashZoneKey(key, mask);
+    for (size_t probe = 0; probe < cacheHash_.size(); ++probe) {
+        if (cacheHash_[idx] < 0) {
+            cacheHash_[idx] = slotIdx;
+            return;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
+void Qs61SoundRom::eraseCacheHash(uint64_t key) noexcept {
+    const size_t mask = cacheHash_.size() - 1u;
+    size_t idx = hashZoneKey(key, mask);
+    for (size_t probe = 0; probe < cacheHash_.size(); ++probe) {
+        const int16_t slot = cacheHash_[idx];
+        if (slot < 0) return;
+        if (cacheSlots_[static_cast<size_t>(slot)].key == key) break;
+        idx = (idx + 1u) & mask;
+        if (probe + 1u == cacheHash_.size()) return;
+    }
+    size_t hole = idx;
+    size_t next = (hole + 1u) & mask;
+    for (size_t step = 0; step < cacheHash_.size() && cacheHash_[next] >= 0; ++step) {
+        const uint64_t nextKey = cacheSlots_[static_cast<size_t>(cacheHash_[next])].key;
+        const size_t home = hashZoneKey(nextKey, mask);
+        if (shouldShiftBackward(hole, next, home)) {
+            cacheHash_[hole] = cacheHash_[next];
+            hole = next;
+        }
+        next = (next + 1u) & mask;
+    }
+    cacheHash_[hole] = -1;
+}
+
+void Qs61SoundRom::moveSlotToFront(int16_t slotIdx) noexcept {
+    if (slotIdx < 0 || slotIdx == lruHead_) return;
+    CacheSlot& s = cacheSlots_[static_cast<size_t>(slotIdx)];
+    if (s.prev >= 0) cacheSlots_[static_cast<size_t>(s.prev)].next = s.next;
+    if (s.next >= 0) cacheSlots_[static_cast<size_t>(s.next)].prev = s.prev;
+    if (slotIdx == lruTail_) lruTail_ = s.prev;
+    s.prev = -1;
+    s.next = lruHead_;
+    if (lruHead_ >= 0) cacheSlots_[static_cast<size_t>(lruHead_)].prev = slotIdx;
+    lruHead_ = slotIdx;
+    if (lruTail_ < 0) lruTail_ = slotIdx;
+}
+
+void Qs61SoundRom::retireEntry(SynthWaveCacheEntry&& entry) noexcept {
+    if (entry.samples.empty()) return;
+    if (!allowSyncSynthesis_ && workerThread_.joinable() && localRetire_.size() < localRetire_.capacity()) {
+        localRetire_.push_back(std::move(entry));
+    }
+}
+
+void Qs61SoundRom::flushRetireQueueLocked(bool& shouldNotify) noexcept {
+    if (localRetire_.empty()) return;
+    while (!localRetire_.empty() && retireQueue_.size() < retireQueue_.capacity()) {
+        retireQueue_.push_back(std::move(localRetire_.back()));
+        localRetire_.pop_back();
+        shouldNotify = true;
     }
 }
 
@@ -1903,35 +2072,60 @@ void Qs61SoundRom::resetAsyncQueues() {
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         workEpoch_.fetch_add(1u, std::memory_order_acq_rel);
-        pendingQueue_.clear();
+        pendingHead_ = 0u;
+        pendingTail_ = 0u;
+        pendingCount_ = 0u;
         readyQueue_.clear();
         inFlightKeys_.clear();
         readyKeys_.clear();
         readyCount_.store(0u, std::memory_order_release);
     }
     localPendingKeys_.clear();
+    localCompleted_.clear();
     doneCv_.notify_all();
 }
 
 void Qs61SoundRom::clearCache() {
     resetAsyncQueues();
     bumpGeneration(cacheGeneration_);
-    cacheIndex_.clear();
-    lruList_.clear();
+    initCachePool();
+    localRetire_.clear();
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        retireQueue_.clear();
+    }
 }
 
 void Qs61SoundRom::workerLoop() {
+    std::vector<SynthWaveCacheEntry> toFree;
+    toFree.reserve(kMaxPendingJobs);
     for (;;) {
         SynthJob job{};
+        bool hasJob = false;
         {
             std::unique_lock<std::mutex> lock(queueMutex_);
-            queueCv_.wait(lock, [this]() { return stopWorker_ || !pendingQueue_.empty(); });
-            if (stopWorker_) {
-                return;
+            queueCv_.wait(lock, [this]() {
+                return stopWorker_ || pendingCount_ > 0u || !retireQueue_.empty();
+            });
+            if (!retireQueue_.empty()) {
+                toFree.swap(retireQueue_);
             }
-            job = pendingQueue_.front();
-            pendingQueue_.pop_front();
-            ++activeWorkerJobs_;
+            if (!stopWorker_ && pendingCount_ > 0u) {
+                job = pendingRing_[pendingHead_];
+                pendingHead_ = (pendingHead_ + 1u) % pendingRing_.size();
+                --pendingCount_;
+                ++activeWorkerJobs_;
+                hasJob = true;
+            }
+        }
+        // Destroy evicted/stale sample buffers outside queueMutex_ and off the audio thread.
+        if (!toFree.empty()) {
+            toFree.clear();
+        }
+        if (!hasJob) {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            if (stopWorker_ && retireQueue_.empty()) return;
+            continue;
         }
 
         SynthWaveCacheEntry entry{};
@@ -1948,15 +2142,11 @@ void Qs61SoundRom::workerLoop() {
             --activeWorkerJobs_;
             if (job.epoch == workEpoch_.load(std::memory_order_acquire)) {
                 bool published = false;
-                if (synthOk && !stopWorker_) {
-                    try {
-                        readyKeys_.insert(job.key);
-                        readyQueue_.push_back(CompletedJob{ job.key, job.epoch, std::move(entry) });
-                        readyCount_.fetch_add(1u, std::memory_order_release);
-                        published = true;
-                    } catch (...) {
-                        readyKeys_.erase(job.key);
-                    }
+                if (synthOk && !stopWorker_ && readyQueue_.size() < readyQueue_.capacity()) {
+                    readyKeys_.insert(job.key);
+                    readyQueue_.push_back(CompletedJob{ job.key, job.epoch, std::move(entry) });
+                    readyCount_.fetch_add(1u, std::memory_order_release);
+                    published = true;
                 }
                 if (!published) {
                     dropEpoch_.fetch_add(1u, std::memory_order_release);
@@ -1968,12 +2158,14 @@ void Qs61SoundRom::workerLoop() {
     }
 }
 
-bool Qs61SoundRom::drainReadyQueue(bool blocking) {
-    if (!blocking && readyCount_.load(std::memory_order_acquire) == 0u) {
+bool Qs61SoundRom::drainReadyQueue(bool blocking) noexcept {
+    const bool hasReady = blocking || readyCount_.load(std::memory_order_acquire) != 0u;
+    if (!hasReady && localRetire_.empty()) {
         return false;
     }
-    std::deque<CompletedJob> completed;
     uint32_t epoch = 0u;
+    bool notifyWorker = false;
+    localCompleted_.clear();
     {
         std::unique_lock<std::mutex> lock(queueMutex_, std::defer_lock);
         if (blocking) {
@@ -1982,18 +2174,39 @@ bool Qs61SoundRom::drainReadyQueue(bool blocking) {
         if (!blocking && !lock.try_lock()) {
             return false;
         }
-        epoch = workEpoch_.load(std::memory_order_acquire);
-        completed.swap(readyQueue_);
-        readyKeys_.clear();
-        readyCount_.store(0u, std::memory_order_release);
+        flushRetireQueueLocked(notifyWorker);
+        if (hasReady && !readyQueue_.empty()) {
+            epoch = workEpoch_.load(std::memory_order_acquire);
+            localCompleted_.swap(readyQueue_);
+            readyKeys_.clear();
+            readyCount_.store(0u, std::memory_order_release);
+        }
+    }
+    if (notifyWorker) {
+        queueCv_.notify_one();
     }
     bool inserted = false;
-    for (CompletedJob& item : completed) {
+    for (CompletedJob& item : localCompleted_) {
         localPendingKeys_.erase(item.key);
-        if (item.epoch != epoch) continue;
-        if (cacheIndex_.find(item.key) != cacheIndex_.end()) continue;
+        if (item.epoch != epoch || findCacheSlot(item.key) >= 0) {
+            retireEntry(std::move(item.entry));
+            continue;
+        }
         insertCacheEntry(item.key, std::move(item.entry));
         inserted = true;
+    }
+    localCompleted_.clear();
+    if (!localRetire_.empty()) {
+        bool notifyAfter = false;
+        {
+            std::unique_lock<std::mutex> lock(queueMutex_, std::try_to_lock);
+            if (lock.owns_lock()) {
+                flushRetireQueueLocked(notifyAfter);
+            }
+        }
+        if (notifyAfter) {
+            queueCv_.notify_one();
+        }
     }
     return inserted;
 }
@@ -2001,29 +2214,43 @@ bool Qs61SoundRom::drainReadyQueue(bool blocking) {
 void Qs61SoundRom::waitForPendingSynthesis() {
     {
         std::unique_lock<std::mutex> lock(queueMutex_);
-        doneCv_.wait(lock, [this]() { return pendingQueue_.empty() && activeWorkerJobs_ == 0; });
+        doneCv_.wait(lock, [this]() { return pendingCount_ == 0u && activeWorkerJobs_ == 0; });
     }
     drainReadyQueue(true);
 }
 
-const SynthWaveCacheEntry* Qs61SoundRom::insertCacheEntry(uint64_t key, SynthWaveCacheEntry&& entry) {
-    auto existing = cacheIndex_.find(key);
-    if (existing != cacheIndex_.end()) {
-        lruList_.splice(lruList_.begin(), lruList_, existing->second);
-        return &existing->second->entry;
+const SynthWaveCacheEntry* Qs61SoundRom::insertCacheEntry(uint64_t key, SynthWaveCacheEntry&& entry) noexcept {
+    const int16_t existing = findCacheSlot(key);
+    if (existing >= 0) {
+        retireEntry(std::move(entry));
+        moveSlotToFront(existing);
+        return &cacheSlots_[static_cast<size_t>(existing)].entry;
     }
-    lruList_.push_front(CacheNode{ key, std::move(entry) });
-    cacheIndex_.emplace(key, lruList_.begin());
-    bool evicted = false;
-    while (lruList_.size() > kMaxCacheEntries) {
-        cacheIndex_.erase(lruList_.back().key);
-        lruList_.pop_back();
-        evicted = true;
+    int16_t slotIdx = freeHead_;
+    if (slotIdx >= 0) {
+        freeHead_ = cacheSlots_[static_cast<size_t>(slotIdx)].next;
+        ++cacheCount_;
     }
-    if (evicted) {
+    if (slotIdx < 0) {
+        slotIdx = lruTail_;
+        CacheSlot& victim = cacheSlots_[static_cast<size_t>(slotIdx)];
+        eraseCacheHash(victim.key);
+        retireEntry(std::move(victim.entry));
+        if (victim.prev >= 0) cacheSlots_[static_cast<size_t>(victim.prev)].next = -1;
+        lruTail_ = victim.prev;
+        if (lruHead_ == slotIdx) lruHead_ = -1;
         bumpGeneration(cacheGeneration_);
     }
-    return &lruList_.front().entry;
+    CacheSlot& s = cacheSlots_[static_cast<size_t>(slotIdx)];
+    s.key = key;
+    s.entry = std::move(entry);
+    s.prev = -1;
+    s.next = lruHead_;
+    if (lruHead_ >= 0) cacheSlots_[static_cast<size_t>(lruHead_)].prev = slotIdx;
+    lruHead_ = slotIdx;
+    if (lruTail_ < 0) lruTail_ = slotIdx;
+    insertCacheHash(key, slotIdx);
+    return &s.entry;
 }
 
 void Qs61SoundRom::registerZone(VirtualZoneInfo info) {
@@ -2385,7 +2612,7 @@ void Qs61SoundRom::rebuildVirtualDirectory() {
 void Qs61SoundRom::prewarmZoneInfo(const VirtualZoneInfo& zone) {
     const uint64_t key = makeZoneKey(zone.startAddr, zone.endAddr);
     drainReadyQueue(false);
-    if (cacheIndex_.find(key) != cacheIndex_.end()) {
+    if (findCacheSlot(key) >= 0) {
         return;
     }
     if (sf2_.isLoaded() && zone.hasSf2Zone) {
@@ -2428,7 +2655,7 @@ bool Qs61SoundRom::isReady(uint64_t key) const {
     if (hasExternalRom()) {
         return true;
     }
-    if (cacheIndex_.find(key) != cacheIndex_.end()) {
+    if (findCacheSlot(key) >= 0) {
         return true;
     }
     const auto zIt = virtualZonesByKey_.find(key);
@@ -2437,7 +2664,7 @@ bool Qs61SoundRom::isReady(uint64_t key) const {
         return true;
     }
     std::lock_guard<std::mutex> lock(queueMutex_);
-    return readyKeys_.find(key) != readyKeys_.end();
+    return readyKeys_.contains(key);
 }
 
 bool Qs61SoundRom::isReady(uint32_t startAddr, uint32_t endAddr) const {
@@ -2751,17 +2978,17 @@ const SynthWaveCacheEntry* Qs61SoundRom::resolveVirtualWave(uint32_t startAddr, 
         ? makeZoneKey(parent->startAddr, parent->endAddr)
         : makeZoneKey(startAddr, endAddr);
 
-    auto it = cacheIndex_.find(key);
-    if (it != cacheIndex_.end()) {
-        lruList_.splice(lruList_.begin(), lruList_, it->second);
-        return &it->second->entry;
+    int16_t slot = findCacheSlot(key);
+    if (slot >= 0) {
+        moveSlotToFront(slot);
+        return &cacheSlots_[static_cast<size_t>(slot)].entry;
     }
 
     if (drainReadyQueue(false)) {
-        it = cacheIndex_.find(key);
-        if (it != cacheIndex_.end()) {
-            lruList_.splice(lruList_.begin(), lruList_, it->second);
-            return &it->second->entry;
+        slot = findCacheSlot(key);
+        if (slot >= 0) {
+            moveSlotToFront(slot);
+            return &cacheSlots_[static_cast<size_t>(slot)].entry;
         }
     }
 
@@ -2775,7 +3002,7 @@ const SynthWaveCacheEntry* Qs61SoundRom::resolveVirtualWave(uint32_t startAddr, 
             localPendingKeys_.clear();
             lastDropEpoch_ = curDrop;
         }
-        if (localPendingKeys_.find(key) != localPendingKeys_.end()) {
+        if (localPendingKeys_.contains(key)) {
             return nullptr;
         }
     }
@@ -2792,21 +3019,24 @@ const SynthWaveCacheEntry* Qs61SoundRom::resolveVirtualWave(uint32_t startAddr, 
     if (!lock.owns_lock()) {
         return nullptr;
     }
-    if (readyKeys_.find(key) != readyKeys_.end() || inFlightKeys_.find(key) != inFlightKeys_.end()) {
+    bool notifyWorker = false;
+    flushRetireQueueLocked(notifyWorker);
+    if (readyKeys_.contains(key) || inFlightKeys_.contains(key)) {
         localPendingKeys_.insert(key);
+        lock.unlock();
+        if (notifyWorker) queueCv_.notify_one();
         return nullptr;
     }
-    if (pendingQueue_.size() >= kMaxPendingJobs) {
+    if (pendingCount_ >= pendingRing_.size()) {
+        lock.unlock();
+        if (notifyWorker) queueCv_.notify_one();
         return nullptr;
     }
     job.epoch = workEpoch_.load(std::memory_order_acquire);
-    pendingQueue_.push_back(job);
-    try {
-        inFlightKeys_.insert(key);
-    } catch (...) {
-        pendingQueue_.pop_back();
-        throw;
-    }
+    pendingRing_[pendingTail_] = job;
+    pendingTail_ = (pendingTail_ + 1u) % pendingRing_.size();
+    ++pendingCount_;
+    inFlightKeys_.insert(key);
     localPendingKeys_.insert(key);
     lock.unlock();
     queueCv_.notify_one();

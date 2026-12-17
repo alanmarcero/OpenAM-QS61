@@ -411,9 +411,13 @@ void Qs61LcdView::paint(
     // Paint authentic white silkscreen legends on the black acrylic bezel aligned with exact glass columns
     paintBezelSilkscreen(g, bezelBounds, glassRect, leftSplitX, barZone.getX());
 
-    // 3. LEFT ZONE: Authentic Alesis "1 8 8" 7-Segment Program/Mix Number + MIX / PROG / EDIT(ED)
+    // 3. LEFT ZONE: Authentic Alesis "1 8 8" 7-Segment Program/Mix Number + CLIP + MIX / PROG / EDIT
     auto modeRow = leftZone.removeFromBottom(14.0f);
     leftZone.removeFromBottom(3.0f);
+    const juce::Rectangle<float> clipRect(leftZone.getX(), leftZone.getY() - 1.0f, 22.0f, 8.0f);
+    g.setFont(juce::FontOptions(6.0f, juce::Font::bold));
+    g.setColour((romLoaded && glass.isFxClip) ? inkCol : labelGhostCol);
+    g.drawText("CLIP", clipRect, juce::Justification::centredLeft, false);
 
     const float digitH = std::min(leftZone.getHeight() - 2.0f, 40.0f);
     const float digitW = std::min((leftZone.getWidth() - 12.0f) / 2.38f, digitH * 0.56f);
@@ -440,13 +444,13 @@ void Qs61LcdView::paint(
     paintSevenSegDigit(g, { dx0 + oneW + gapD, dy0, digitW, digitH }, tMask, inkCol, inkShadow, ghostCol);
     paintSevenSegDigit(g, { dx0 + oneW + gapD + digitW + gapD, dy0, digitW, digitH }, oMask, inkCol, inkShadow, ghostCol);
 
-    // MIX / PROG / EDIT(ED) LCD annunciators directly beneath the 7-segment digits
+    // MIX / PROG / EDIT LCD annunciators directly beneath the 7-segment digits
     const float mw = modeRow.getWidth() / 3.0f;
-    const char* modeLbls[3] = { "MIX", "PROG", (romLoaded && glass.isEdited) ? "EDITED" : "EDIT" };
+    const char* modeLbls[3] = { "MIX", "PROG", "EDIT" };
     const bool modeOn[3] = {
         romLoaded && glass.isMix,
         romLoaded && glass.isProg,
-        romLoaded && (glass.isEdit || glass.isEdited)
+        romLoaded && glass.isEdit
     };
     g.setFont(juce::FontOptions(7.5f, juce::Font::bold));
     for (int i = 0; i < 3; ++i) {

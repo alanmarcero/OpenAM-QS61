@@ -17,7 +17,7 @@ No proprietary Alesis firmware or sample ROM dumps (and no `.sf2` SoundFont bina
 | `Alesis_QS6.1_v1.01_1C56.bin` (or `.zip`; word-swapped physical EPROM dumps detected automatically) | Alesis QS6.1 system firmware EPROM | 524,288 bytes (512 KB) |
 | 16 MB Sound ROM `.bin`/`.rom`/`.img`/`.srom`/`.zip` (optional) | Original mask-ROM PCM sample bank (highest priority; overrides `.sf2` and Virtual SROM) | 16 MB |
 | SoundFont 2 `.sf2` bank (optional, e.g. `FluidR3_GM.sf2`) | Zero-copy PCM playback mapped across the QS6.1 wave directory when no 16 MB Sound ROM is loaded | Varies (~141.5 MiB for `FluidR3_GM.sf2`) |
-| QCard ROM `.bin`/`.rom`/`.img`/`.zip` (optional) | PCMCIA Slot A expansion card mounted at `0x800000-0xBFFFFF` without overwriting the internal 16 MB Sound ROM | 1-8 MB (truncated above 8 MB) |
+| QCard ROM `.bin`/`.rom`/`.img`/`.zip` (optional) | PCMCIA Slot A (`0x800000-0xBFFFFF`) and Slot B (`0xC00000-0xFFFFFF`) expansion cards mounted without overwriting the internal 16 MB Sound ROM | 1-8 MB each (truncated above 8 MB) |
 
 Internal Sound ROM (`0x000000-0x7FFFFF`) resolution priority:
 
@@ -27,7 +27,7 @@ Internal Sound ROM (`0x000000-0x7FFFFF`) resolution priority:
 
 On startup, OpenAM-QS61 automatically searches (loading any remembered 16 MB Sound ROM, QCard, and — when no external 16 MB Sound ROM is loaded — `*.sf2` before booting the firmware, preferring `FluidR3_GM.sf2`):
 
-1. Last loaded paths saved in settings (`firmwareRomPath`, `sampleRomPath`, `qcardRomPath`, `sf2Path`)
+1. Last loaded paths saved in settings (`firmwareRomPath`, `sampleRomPath`, `qcardRomPath`, `qcardBRomPath`, `sf2Path`)
 2. `<plugin_or_executable>/roms/` (and `<plugin_or_executable>/`) and `<cwd>/roms/`
 3. `<Documents>/OpenAM-QS61/roms/` (and legacy `<Documents>/AlesisQS61/roms/`)
 4. `<Downloads>/`
@@ -40,7 +40,7 @@ python3 tools/fetch_soundfont.py
 
 Pass `--out-dir <path>` to save it to another auto-discovery directory (such as `<Documents>/OpenAM-QS61/roms/`).
 
-You can also click **LOAD ROM** or **+ SROM / SF2** (right-click **+ SROM / SF2** to unload the active `.sf2`), load a QCard via **QCard Slot** in the Patch Browser, or drag and drop a `.bin`, `.rom`, `.img`, `.srom`, `.sf2`, `.syx`, `.qs61patch`, or `.zip` directly onto the window.
+You can also click **LOAD ROM** or **+ SROM / SF2** (right-click **+ SROM / SF2** to unload the active `.sf2`), load QCards via **QCard Slot A / B** in the Patch Browser, or drag and drop a `.bin`, `.rom`, `.img`, `.srom`, `.sf2`, `.syx`, `.qs61patch`, or `.zip` directly onto the window.
 
 ## Screenshots
 

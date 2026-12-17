@@ -331,6 +331,7 @@ void Qs61Board::runMs(double ms) {
         fxFrameCycleBudget_ -= static_cast<double>(ran);
         if (fxFrameCycleBudget_ < 1.0) {
             fxAsic.tickAudioFrame();
+            sgAsic.stepSilentFrame();
         }
     }
 }
@@ -356,7 +357,8 @@ void Qs61Board::renderAudio48k(float* outL, float* outR, int numFrames) {
 
 void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
                                     float* dryL, float* dryR,
-                                    float* wetL, float* wetR, int numFrames) {
+                                    float* wetL, float* wetR, int numFrames,
+                                    float* auxL, float* auxR) {
     if (numFrames <= 0) return;
     if (!romLoaded) {
         if (mainL) std::memset(mainL, 0, sizeof(float) * static_cast<size_t>(numFrames));
@@ -365,24 +367,30 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
         if (dryR)  std::memset(dryR,  0, sizeof(float) * static_cast<size_t>(numFrames));
         if (wetL)  std::memset(wetL,  0, sizeof(float) * static_cast<size_t>(numFrames));
         if (wetR)  std::memset(wetR,  0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (auxL)  std::memset(auxL,  0, sizeof(float) * static_cast<size_t>(numFrames));
+        if (auxR)  std::memset(auxR,  0, sizeof(float) * static_cast<size_t>(numFrames));
         return;
     }
 
     updateLcdHintIfChanged();
 
     const double cyclesPerFrame = (kH8510PhiHz / nativeSampleRateHz()) * clockScale_;
+    const bool wantAux = (auxL != nullptr || auxR != nullptr);
 
     for (int f = 0; f < numFrames; ++f) {
         stepCpuForAudioFrame(cyclesPerFrame);
         fxAsic.tickAudioFrame();
-        float L = 0.0f, R = 0.0f, dL = 0.0f, dR = 0.0f, wL = 0.0f, wR = 0.0f;
-        sgAsic.renderSampleMulti(fxAsic, panel.masterVolume, L, R, dL, dR, wL, wR);
+        float L = 0.0f, R = 0.0f, dL = 0.0f, dR = 0.0f, wL = 0.0f, wR = 0.0f, aL = 0.0f, aR = 0.0f;
+        sgAsic.renderSampleMulti(fxAsic, panel.masterVolume, L, R, dL, dR, wL, wR,
+                                 wantAux ? &aL : nullptr, wantAux ? &aR : nullptr);
         if (mainL) mainL[f] = L;
         if (mainR) mainR[f] = R;
         if (dryL)  dryL[f] = dL;
         if (dryR)  dryR[f] = dR;
         if (wetL)  wetL[f] = wL;
         if (wetR)  wetR[f] = wR;
+        if (auxL)  auxL[f] = aL;
+        if (auxR)  auxR[f] = aR;
     }
 }
 

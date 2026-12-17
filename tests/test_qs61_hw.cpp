@@ -637,7 +637,7 @@ int main() {
             selectBankProg(qs, 1, 0);
             const auto clipSnap = qs.snapshot();
             EXPECT_EQ(qs.sram[0x019C], 0u);
-            EXPECT_TRUE(!clipSnap.glass.isFxClip && !clipSnap.glass.isEdited);
+            EXPECT_TRUE(!clipSnap.glass.isFxClip);
 
             // A17: 44.1 kHz mode reported after warm boot with sram[0x47CB] = 1
             EXPECT_TRUE(qs.nativeSampleRateHz() == 48000.0);

@@ -1,13 +1,13 @@
 #pragma once
 
 #include "SoundFontBank.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
-#include <list>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -187,6 +187,8 @@ public:
     static constexpr uint32_t kAddressWordLimit = 0x1000000u;
     static constexpr size_t kMaxCacheEntries = 512u;
     static constexpr size_t kMaxPendingJobs = 1024u;
+    static constexpr size_t kCacheHashSize = 2048u; // Power of 2, >= 4x kMaxCacheEntries
+    static constexpr size_t kKeySetSize = kMaxPendingJobs * 4u; // Power of 2, >= 2x (pending + ready)
 
     std::string hintCategory;
     int virtualWaveCount = 0;
@@ -229,7 +231,7 @@ public:
     const std::string& soundFontName() const noexcept { return sf2_.bankName(); }
 
     uint32_t cacheGeneration() const noexcept { return cacheGeneration_.load(std::memory_order_acquire); }
-    size_t cacheSize() const noexcept { return lruList_.size(); }
+    size_t cacheSize() const noexcept { return cacheCount_; }
     void clearCache();
 
     uint32_t readWord32(uint32_t addr24) const;
@@ -267,9 +269,23 @@ private:
         uint64_t key = 0;
     };
 
-    struct CacheNode {
+    struct CacheSlot {
         uint64_t key = 0;
         SynthWaveCacheEntry entry;
+        int16_t prev = -1;
+        int16_t next = -1;
+    };
+
+    // Fixed-capacity open-addressed set for 24:24 zone keys (bit 63 is always 0; UINT64_MAX = empty).
+    struct FixedKeySet {
+        static constexpr uint64_t kEmpty = (std::numeric_limits<uint64_t>::max)();
+        std::vector<uint64_t> slots;
+
+        explicit FixedKeySet(size_t capacity = kKeySetSize) : slots(capacity, kEmpty) {}
+        void clear() noexcept { std::fill(slots.begin(), slots.end(), kEmpty); }
+        bool contains(uint64_t key) const noexcept;
+        void insert(uint64_t key) noexcept;
+        void erase(uint64_t key) noexcept;
     };
 
     struct SynthJob {
@@ -305,8 +321,15 @@ private:
     SynthWaveCacheEntry buildSf2Entry(const VirtualZoneInfo& zone) const;
     SynthJob makeSynthJob(uint64_t key, uint32_t startAddr, uint32_t loopStart,
                           uint32_t endAddr, bool isOneShot, const VirtualZoneInfo* zone) const;
-    const SynthWaveCacheEntry* insertCacheEntry(uint64_t key, SynthWaveCacheEntry&& entry);
-    bool drainReadyQueue(bool blocking);
+    const SynthWaveCacheEntry* insertCacheEntry(uint64_t key, SynthWaveCacheEntry&& entry) noexcept;
+    int16_t findCacheSlot(uint64_t key) const noexcept;
+    void insertCacheHash(uint64_t key, int16_t slotIdx) noexcept;
+    void eraseCacheHash(uint64_t key) noexcept;
+    void moveSlotToFront(int16_t slotIdx) noexcept;
+    void initCachePool() noexcept;
+    void retireEntry(SynthWaveCacheEntry&& entry) noexcept;
+    void flushRetireQueueLocked(bool& shouldNotify) noexcept;
+    bool drainReadyQueue(bool blocking) noexcept;
     void resetAsyncQueues();
     void ensureWorkerStarted();
     void workerLoop();
@@ -344,9 +367,16 @@ private:
     std::unordered_map<uint64_t, uint64_t> loopEndToZoneKey_;
     std::vector<ZoneRange> zoneRanges_;
 
-    std::list<CacheNode> lruList_;
-    std::unordered_map<uint64_t, std::list<CacheNode>::iterator> cacheIndex_;
-    std::unordered_set<uint64_t> localPendingKeys_;
+    // Pre-allocated fixed-capacity LRU pool & open-addressed hash (zero RT heap allocs/frees).
+    std::vector<CacheSlot> cacheSlots_;
+    std::vector<int16_t> cacheHash_;
+    int16_t lruHead_ = -1;
+    int16_t lruTail_ = -1;
+    int16_t freeHead_ = -1;
+    size_t cacheCount_ = 0u;
+    FixedKeySet localPendingKeys_;
+    std::vector<CompletedJob> localCompleted_;
+    std::vector<SynthWaveCacheEntry> localRetire_;
     uint32_t lastDropEpoch_ = 0u;
     std::atomic<uint32_t> cacheGeneration_{ 1u };
     // Default true for headless callers, unit tests, and offline preview renders;
@@ -356,10 +386,14 @@ private:
     mutable std::mutex queueMutex_;
     std::condition_variable queueCv_;
     std::condition_variable doneCv_;
-    std::deque<SynthJob> pendingQueue_;
-    std::deque<CompletedJob> readyQueue_;
-    std::unordered_set<uint64_t> inFlightKeys_;
-    std::unordered_set<uint64_t> readyKeys_;
+    std::vector<SynthJob> pendingRing_;
+    size_t pendingHead_ = 0u;
+    size_t pendingTail_ = 0u;
+    size_t pendingCount_ = 0u;
+    std::vector<CompletedJob> readyQueue_;
+    std::vector<SynthWaveCacheEntry> retireQueue_;
+    FixedKeySet inFlightKeys_;
+    FixedKeySet readyKeys_;
     std::atomic<uint32_t> readyCount_{ 0u };
     std::atomic<uint32_t> workEpoch_{ 1u };
     std::atomic<uint32_t> dropEpoch_{ 0u };

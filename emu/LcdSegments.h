@@ -16,7 +16,6 @@ struct Qs61LcdGlassState {
     bool isEdit = false;
     bool isMidi = false;
     bool isFxClip = false; // Line 0 col 11 '!' (0x21): FX ASIC clip indicator (0x007E68..0x007EA4)
-    bool isEdited = false; // Kept false for caller compatibility; col 11 '!' is FX clip, not edit state
     std::array<int, 4> controllerBars{}; // 0..8 for A, B, C, D
     bool hasCustomCols = false;
     uint32_t channelMask = 0;

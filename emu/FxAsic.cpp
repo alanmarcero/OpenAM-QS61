@@ -215,6 +215,7 @@ void AlesisFxAsic::reset() {
     lfoRateReg_.fill(0);
     lfoDepthReg_.fill(0);
     microcodeLoaded_ = false;
+    microcodeDirty_ = false;
     lfoWritten_ = false;
 
     busPitchMix_.fill(0.0f);
@@ -298,12 +299,17 @@ void AlesisFxAsic::write8(int off, uint8_t val) {
     }
     if (off == 0x0A) {
         // Firmware (0x017870, 0x0067A8) writes 0xFFB8=addr, 0xFFB9=lo, 0xFFBA=hi (commit).
+        flushMicrocodeIfDirty();
         const uint16_t packed = static_cast<uint16_t>((static_cast<uint16_t>(val) << 8) | regs[0x09]);
         updateParamReg(paramAddr_, packed);
         return;
     }
     if (off == 0x0C) {
-        muted = (val & 0x40u) == 0u;
+        const bool nextMuted = (val & 0x40u) == 0u;
+        if (muted && !nextMuted) {
+            flushMicrocodeIfDirty();
+        }
+        muted = nextMuted;
     }
 }
 
@@ -324,6 +330,16 @@ void AlesisFxAsic::commitMicrocode(size_t slot) {
     microcode[slot] = word;
     dirtyMicrocodeBytes_ = 0;
     ++microcodeUploads;
+    microcodeDirty_ = true;
+    // Flush immediately on the final microcode slot; intermediate slots defer to frame/unmute/process.
+    if (slot == 0x7Fu) {
+        flushMicrocodeIfDirty();
+    }
+}
+
+void AlesisFxAsic::flushMicrocodeIfDirty() {
+    if (!microcodeDirty_) return;
+    microcodeDirty_ = false;
     syncFromMicrocode();
 }
 
@@ -712,6 +728,7 @@ void AlesisFxAsic::processSampleSplit(
     float s3L, float s3R,
     float& outL, float& outR,
     float& wetOutL, float& wetOutR) {
+    flushMicrocodeIfDirty();
     dryL = sanitizeSample(dryL);
     dryR = sanitizeSample(dryR);
     s0L = sanitizeSample(s0L);
@@ -760,6 +777,7 @@ void AlesisFxAsic::processSample(
 }
 
 FxAsicSnapshot AlesisFxAsic::snapshot() const {
+    const_cast<AlesisFxAsic*>(this)->flushMicrocodeIfDirty();
     FxAsicSnapshot s;
     s.microcodeUploads = microcodeUploads;
     s.configMode = configMode;
