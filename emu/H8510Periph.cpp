@@ -29,6 +29,8 @@ void H8500Frt::reset() {
     icr = 0;
     subCycles_ = 0;
     readFlags_ = 0;
+    temp_ = 0;
+    clearPending_ = false;
     syncIrqs();
 }
 
@@ -53,6 +55,12 @@ void H8500Frt::step(int cycles) {
 
     int rem = ticks;
     while (rem > 0) {
+        if (clearPending_) {
+            clearPending_ = false;
+            tcnt = 0;
+            --rem;
+            continue;
+        }
         const int distA = (ocra >= tcnt) ? (ocra - tcnt) : (0x10000 - tcnt + ocra);
         const int distB = (ocrb >= tcnt) ? (ocrb - tcnt) : (0x10000 - tcnt + ocrb);
         const int distOv = 0x10000 - tcnt;
@@ -85,7 +93,7 @@ void H8500Frt::step(int cycles) {
             tsr |= 0x20;
             if (tcr & 0x20) intc_.raiseInternal(irqBase_ + 1);
             if (tsr & 0x01) {
-                tcnt = 0; // CCLRA
+                clearPending_ = true; // CCLRA clears on the next FRT clock tick
             }
         }
     }
@@ -97,8 +105,11 @@ uint8_t H8500Frt::read8(int off) const {
         case 1:
             readFlags_ |= static_cast<uint8_t>(tsr & 0xF0u);
             return tsr;
-        case 2: return static_cast<uint8_t>((tcnt >> 8) & 0xFF);
-        case 3: return static_cast<uint8_t>(tcnt & 0xFF);
+        case 2:
+            temp_ = static_cast<uint8_t>(tcnt & 0xFFu);
+            return static_cast<uint8_t>((tcnt >> 8) & 0xFFu);
+        case 3:
+            return temp_;
         case 4: return static_cast<uint8_t>((ocra >> 8) & 0xFF);
         case 5: return static_cast<uint8_t>(ocra & 0xFF);
         case 6: return static_cast<uint8_t>((ocrb >> 8) & 0xFF);
@@ -121,12 +132,21 @@ void H8500Frt::write8(int off, uint8_t val) {
             syncIrqs();
             break;
         }
-        case 2: tcnt = static_cast<uint16_t>((static_cast<uint16_t>(val) << 8) | (tcnt & 0xFF)); break;
-        case 3: tcnt = static_cast<uint16_t>((tcnt & 0xFF00) | val); break;
-        case 4: ocra = static_cast<uint16_t>((static_cast<uint16_t>(val) << 8) | (ocra & 0xFF)); break;
-        case 5: ocra = static_cast<uint16_t>((ocra & 0xFF00) | val); break;
-        case 6: ocrb = static_cast<uint16_t>((static_cast<uint16_t>(val) << 8) | (ocrb & 0xFF)); break;
-        case 7: ocrb = static_cast<uint16_t>((ocrb & 0xFF00) | val); break;
+        case 2:
+        case 4:
+        case 6:
+            temp_ = val;
+            break;
+        case 3:
+            tcnt = static_cast<uint16_t>((static_cast<uint16_t>(temp_) << 8) | val);
+            clearPending_ = false;
+            break;
+        case 5:
+            ocra = static_cast<uint16_t>((static_cast<uint16_t>(temp_) << 8) | val);
+            break;
+        case 7:
+            ocrb = static_cast<uint16_t>((static_cast<uint16_t>(temp_) << 8) | val);
+            break;
         default: break;
     }
 }

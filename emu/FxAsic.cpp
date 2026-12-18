@@ -7,10 +7,15 @@ namespace qs61 {
 namespace {
 constexpr double kSampleRate = 48000.0;
 constexpr double kTwoPi = 6.28318530717958647692;
-constexpr int kDelayBufSize = 48000;
+constexpr int kDelayBufSize = 65536;
+constexpr int kDelayBufMask = kDelayBufSize - 1;
+constexpr uint32_t kStereoDelayROffset = 0x5460u;
 constexpr float kInv255 = 1.0f / 255.0f;
+constexpr float kInv256 = 1.0f / 256.0f;
 constexpr float kPeakDecay = 0.9992f;
 constexpr uint32_t kOpAddrMask = 0xFF00FFFFu;
+
+static_assert((kDelayBufSize & kDelayBufMask) == 0, "kDelayBufSize must be a power of two");
 
 inline uint8_t mcCoeff(uint32_t word) noexcept {
     return static_cast<uint8_t>((word >> 16) & 0xFFu);
@@ -91,7 +96,8 @@ int detectConfigMode(const std::array<uint32_t, 128>& mc) noexcept {
     }
     if ((mc[0x7A] & kOpAddrMask) == 0x1000E800u) return 4;
     if ((mc[0x7A] & kOpAddrMask) == 0x10000100u) return ((mc[0x00] & kOpAddrMask) == 0x80000400u) ? 2 : 0;
-    if ((mc[0x00] & kOpAddrMask) == 0xD0000400u && (mc[0x01] & kOpAddrMask) == 0x10000005u) return 1;
+    if ((mc[0x00] & kOpAddrMask) == 0xD0000400u
+        && ((mc[0x01] & kOpAddrMask) == 0x10000005u || (mc[0x02] & kOpAddrMask) == 0x08000005u)) return 1;
     return -1;
 }
 } // namespace
@@ -223,6 +229,11 @@ void AlesisFxAsic::reset() {
     busRevSend_ = {{ 0.50f, 0.25f, 1.0f, 0.50f }};
     chorusDepthSamples_ = 140.0f;
     reverbDamp_ = 0.25f;
+    reverbBDecay_ = 0.72f;
+    reverbBDamp_ = 0.20f;
+    reverbBMix_ = 0.35f;
+    dlyToRevA_ = 0.20f;
+    delayMode_ = DelayMode::Stereo;
     leslieMix_ = 0.70f;
     overdriveMix_ = 0.70f;
     overdriveDrive_ = 3.5f;
@@ -381,28 +392,42 @@ void AlesisFxAsic::applyLfoParams() noexcept {
     chorusDepthSamples_ = depthNorm * 160.0f;
 }
 
-void AlesisFxAsic::decodeReverbParams(size_t revBase, bool readMix) noexcept {
-    if (revBase + 0x2Au >= microcode.size()) return;
+AlesisFxAsic::ReverbDecodeInfo AlesisFxAsic::decodeReverbParams(
+    size_t revBase, uint8_t baseLo, bool readMix, ReverbParams& out) const noexcept {
+    if (revBase + 0x24u > microcode.size()) return {};
     const uint32_t w4 = microcode[revBase + 0x04u];
-    const uint8_t op4 = static_cast<uint8_t>((w4 >> 24) & 0xFFu);
-    const uint8_t op6 = static_cast<uint8_t>((microcode[revBase + 0x06u] >> 24) & 0xFFu);
-    const uint8_t b0 = static_cast<uint8_t>((w4 >> 8) & 0xFFu);
+    const uint8_t op4Base = static_cast<uint8_t>((w4 >> 24) & 0xFCu);
+    const uint8_t op6Base = static_cast<uint8_t>((microcode[revBase + 0x06u] >> 24) & 0xFCu);
+    const uint8_t relB0 = static_cast<uint8_t>(((w4 >> 8) & 0xFFu) - baseLo);
 
+    ReverbDecodeInfo info{};
     size_t decayOff = 0u;
     size_t dampOff = 0u;
     size_t mixOff = 0u;
-    if (op4 == 0x96u && op6 == 0xDAu) { decayOff = 0x08u; dampOff = 0x0Bu; mixOff = 0x26u; } // Plate 1/2
-    if (op4 == 0x96u && op6 == 0x96u && b0 == 0x77u) { decayOff = 0x0Eu; dampOff = 0x15u; mixOff = 0x29u; } // Room
-    if (op4 == 0x96u && op6 == 0x96u && b0 == 0x5Cu) { decayOff = 0x12u; dampOff = 0x16u; mixOff = 0x29u; } // Hall
-    if (op4 == 0xDBu) { decayOff = 0x08u; dampOff = 0x11u; mixOff = 0x24u; } // Large
-    if (op4 == 0x88u) { decayOff = 0x21u; dampOff = 0x05u; mixOff = 0x28u; } // Gate / Reverse
-    if (decayOff == 0u) return;
+    if (op4Base == 0x94u && op6Base == 0xD8u) {
+        decayOff = 0x08u; dampOff = 0x0Bu; mixOff = 0x26u; info = { 0x26u, 6u }; // Plate 1/2
+    }
+    if (op4Base == 0x94u && op6Base == 0x94u && relB0 == 0x07u) {
+        decayOff = 0x0Eu; dampOff = 0x15u; mixOff = 0x29u; info = { 0x29u, 4u }; // Room
+    }
+    if (op4Base == 0x94u && op6Base == 0x94u && relB0 == 0xECu) {
+        decayOff = 0x12u; dampOff = 0x16u; mixOff = 0x29u; info = { 0x29u, 4u }; // Hall
+    }
+    if (op4Base == 0xD8u) {
+        decayOff = 0x08u; dampOff = 0x11u; mixOff = 0x24u; info = { 0x24u, 7u }; // Large
+    }
+    if (op4Base == 0x88u) {
+        decayOff = 0x21u; dampOff = 0x05u; mixOff = 0x28u; info = { 0x2Fu, 1u }; // Gate / Reverse
+    }
+    if (decayOff == 0u || revBase + info.slotCount > microcode.size()) return {};
+    if (readMix && revBase + mixOff >= microcode.size()) return {};
 
     const float decayNorm = std::min(1.0f, static_cast<float>(mcCoeff(microcode[revBase + decayOff])) / 160.0f);
-    reverbDecay = 0.25f + decayNorm * 0.67f;
-    reverbDamp_ = 0.08f + (1.0f - mcCoeffNorm(microcode[revBase + dampOff])) * 0.72f;
-    if (!readMix) return;
-    reverbMix = std::min(1.0f, static_cast<float>(mcCoeff(microcode[revBase + mixOff])) / 127.0f) * 0.85f;
+    out.decay = 0.25f + decayNorm * 0.67f;
+    out.damp = 0.08f + (1.0f - mcCoeffNorm(microcode[revBase + dampOff])) * 0.72f;
+    if (!readMix) return info;
+    out.mix = std::min(1.0f, static_cast<float>(mcCoeff(microcode[revBase + mixOff])) / 127.0f) * 0.85f;
+    return info;
 }
 
 void AlesisFxAsic::decodeEqParams(size_t eqBase) noexcept {
@@ -410,63 +435,167 @@ void AlesisFxAsic::decodeEqParams(size_t eqBase) noexcept {
     const uint8_t loFreq = mcCoeff(microcode[eqBase + 0x01u]);
     if ((loFreq & 0xF8u) == 0xF8u) {
         const int loIdx = static_cast<int>(static_cast<uint8_t>(~loFreq) & 0x07u);
-        eqLowPole_ = 0.992f - static_cast<float>(loIdx) * 0.008f;
+        eqLowPole_ = static_cast<float>(loFreq) * kInv256;
         const uint8_t cCut = mcCoeff(microcode[eqBase + 0x07u]);
         const uint8_t cBoost = mcCoeff(microcode[eqBase]);
         const float unity = static_cast<float>(loIdx + 1);
         eqLowGain_ = (cCut < 0xFFu)
-            ? (0.25f + static_cast<float>(cCut) * kInv255 * 0.75f)
-            : std::clamp(static_cast<float>(cBoost) / unity, 1.0f, 3.0f);
+            ? (1.0f + static_cast<float>(cCut) * kInv256)
+            : std::clamp(1.0f + static_cast<float>(cBoost) / unity, 2.0f, 4.0f);
     }
     const uint8_t hiFreq = mcCoeff(microcode[eqBase + 0x04u]);
     if (hiFreq >= 0x90u && hiFreq <= 0xE0u) {
-        eqHighPole_ = static_cast<float>(hiFreq) * (1.0f / 256.0f);
+        eqHighPole_ = static_cast<float>(hiFreq) * kInv256;
         const uint8_t op = static_cast<uint8_t>((microcode[eqBase + 0x06u] >> 24) & 0xFFu);
-        const float cHi = mcCoeffNorm(microcode[eqBase + 0x06u]);
-        eqHighGain_ = (op == 0x18u) ? (1.0f + cHi) : (0.25f + cHi * 0.75f);
+        const float cHiRaw = static_cast<float>(mcCoeff(microcode[eqBase + 0x06u])) * kInv256;
+        eqHighGain_ = (op == 0x18u) ? (2.0f + cHiRaw) : (1.0f + cHiRaw);
     }
 }
 
-void AlesisFxAsic::decodeDelayTap(size_t slot, uint32_t baseAddr, int& outSamples, float& outFb) const noexcept {
-    if (slot >= microcode.size()) return;
+bool AlesisFxAsic::decodeDelayTap(size_t slot, uint32_t baseAddr, int& outSamples, float& outFb) const noexcept {
+    if (slot >= microcode.size()) return false;
     const uint32_t w = microcode[slot];
     const uint8_t hi = static_cast<uint8_t>((w >> 24) & 0xF0u);
-    if (hi != 0x10u && hi != 0x90u) return;
+    if (hi != 0x10u && hi != 0x90u && hi != 0x30u && hi != 0x40u) return false;
     const uint32_t addr = (((w >> 24) & 0x0Fu) << 16)
                         | ((w & 0xFFu) << 8)
                         | ((w >> 8) & 0xFFu);
-    if (addr <= baseAddr) return;
+    if (addr <= baseAddr) return false;
     const uint32_t delta = addr - baseAddr;
-    if (delta >= static_cast<uint32_t>(kDelayBufSize)) return;
+    if (delta >= static_cast<uint32_t>(kDelayBufSize)) return false;
     outSamples = static_cast<int>(delta);
     outFb = std::clamp(mcCoeffNorm(w) * 0.92f, 0.0f, 0.92f);
+    return true;
+}
+
+bool AlesisFxAsic::decodeDelayBus(
+    size_t slot, uint32_t baseAddr, int& outL, int& outR, float& outFb, DelayMode& outMode) const noexcept {
+    if (slot >= microcode.size()) return false;
+    int d0 = 0;
+    float fb0 = 0.0f;
+    if (!decodeDelayTap(slot, baseAddr, d0, fb0)) return false;
+
+    const uint8_t hi0 = static_cast<uint8_t>((microcode[slot] >> 24) & 0xF0u);
+    if (hi0 == 0x10u) {
+        outL = d0;
+        outR = d0;
+        outFb = fb0;
+        outMode = DelayMode::Mono;
+        return true;
+    }
+    if (hi0 != 0x90u) return false;
+
+    const uint8_t hi2 = (slot + 2u < microcode.size())
+        ? static_cast<uint8_t>((microcode[slot + 2u] >> 24) & 0xF0u)
+        : 0u;
+    if (hi2 == 0x30u) {
+        int dBounce = std::max(1, d0 / 2);
+        float fbIgnored = 0.0f;
+        (void)decodeDelayTap(slot + 2u, baseAddr, dBounce, fbIgnored);
+        outL = dBounce;
+        outR = dBounce;
+        outFb = fb0;
+        outMode = DelayMode::PingPong;
+        return true;
+    }
+    if (hi2 == 0x40u) {
+        int dR = d0;
+        float fbIgnored = 0.0f;
+        (void)decodeDelayTap(slot + 2u, baseAddr + kStereoDelayROffset, dR, fbIgnored);
+        outL = d0;
+        outR = dR;
+        outFb = fb0;
+        outMode = DelayMode::Stereo;
+        return true;
+    }
+    outL = d0;
+    outR = d0;
+    outFb = fb0;
+    outMode = DelayMode::Mono;
+    return true;
 }
 
 void AlesisFxAsic::decodeDelayPair(
     size_t slot0, uint32_t base0, float mix0, size_t slot1, uint32_t base1, float mix1) noexcept {
-    int d0 = delaySamplesL;
-    int d1 = delaySamplesR;
-    float fb0 = delayFeedback;
-    float fb1 = delayFeedback;
-    decodeDelayTap(slot0, base0, d0, fb0);
-    decodeDelayTap(slot1, base1, d1, fb1);
-    const bool use0 = mix0 > 0.0f;
-    const bool use1 = mix1 > 0.0f;
-    if (use0 && !use1) {
-        delaySamplesL = d0;
-        delaySamplesR = std::max(1, (d0 * 2) / 3);
-        delayFeedback = fb0;
+    int l0 = delaySamplesL, r0 = delaySamplesR, l1 = delaySamplesL, r1 = delaySamplesR;
+    float fb0 = delayFeedback, fb1 = delayFeedback;
+    DelayMode m0 = delayMode_, m1 = delayMode_;
+    const bool ok0 = decodeDelayBus(slot0, base0, l0, r0, fb0, m0);
+    const bool ok1 = (slot1 != slot0) && decodeDelayBus(slot1, base1, l1, r1, fb1, m1);
+
+    const bool use0 = ok0 && mix0 > 0.0f;
+    const bool use1 = ok1 && mix1 > 0.0f;
+    if (use0 && (!use1 || mix0 >= mix1)) {
+        delaySamplesL = l0; delaySamplesR = r0; delayFeedback = fb0; delayMode_ = m0;
         return;
     }
-    if (use1 && !use0) {
-        delaySamplesL = d1;
-        delaySamplesR = std::max(1, (d1 * 2) / 3);
-        delayFeedback = fb1;
+    if (use1) {
+        delaySamplesL = l1; delaySamplesR = r1; delayFeedback = fb1; delayMode_ = m1;
         return;
     }
-    delaySamplesL = d0;
-    delaySamplesR = d1;
-    delayFeedback = std::max(fb0, fb1);
+    if (ok0) {
+        delaySamplesL = l0; delaySamplesR = r0; delayFeedback = fb0; delayMode_ = m0;
+        return;
+    }
+    if (ok1) {
+        delaySamplesL = l1; delaySamplesR = r1; delayFeedback = fb1; delayMode_ = m1;
+    }
+}
+
+void AlesisFxAsic::decodeCfg1() noexcept {
+    busPitchMix_.fill(0.0f);
+    busDelayMix_.fill(0.0f);
+    chorusMix = 0.0f;
+
+    int dSamp = 0;
+    float dFb = 0.0f;
+    const bool hasDelay = decodeDelayTap(0x01u, 0x000500u, dSamp, dFb);
+    if (hasDelay) {
+        delaySamplesL = dSamp;
+        delaySamplesR = dSamp;
+        delayFeedback = dFb;
+        delayMode_ = DelayMode::Mono;
+    }
+    const float dlyIn = (hasDelay && ((microcode[0x03] >> 28) == 0x4u)) ? mcCoeffNorm(microcode[0x03]) : 0.0f;
+    busDelayMix_[0] = dlyIn;
+    delayMix = 0.0f;
+    dlyToRevA_ = ((microcode[0x0C] & kOpAddrMask) == 0x10000500u) ? mcCoeffNorm(microcode[0x0C]) : 0.0f;
+
+    busRevSend_[0] = ((microcode[0x0B] >> 24) == 0x40u) ? mcCoeffNorm(microcode[0x0B]) : mcCoeffNorm(microcode[0x0A]);
+    busRevSend_[1] = ((microcode[0x08] >> 24) == 0x08u) ? mcCoeffNorm(microcode[0x08]) : 0.0f;
+    busRevSend_[2] = ((microcode[0x7C] & kOpAddrMask) == 0x00000200u) ? mcCoeffNorm(microcode[0x7C]) : 1.0f;
+    busRevSend_[3] = ((microcode[0x7E] & kOpAddrMask) == 0x00000300u) ? mcCoeffNorm(microcode[0x7E]) : 0.80f;
+
+    ReverbParams revA{ reverbDecay, reverbDamp_, reverbMix };
+    const ReverbDecodeInfo infoA = decodeReverbParams(0x0Du, 0x20u, false, revA);
+    if (infoA.slotCount == 0u) {
+        applyLfoParams();
+        return;
+    }
+    reverbDecay = revA.decay;
+    reverbDamp_ = revA.damp;
+
+    const size_t revBBase = 0x0Du + infoA.slotCount + 5u;
+    ReverbParams revB{ reverbBDecay_, reverbBDamp_, reverbBMix_ };
+    const ReverbDecodeInfo infoB = decodeReverbParams(revBBase, 0x30u, false, revB);
+    if (infoB.slotCount == 0u) {
+        applyLfoParams();
+        return;
+    }
+    reverbBDecay_ = revB.decay;
+    reverbBDamp_ = revB.damp;
+
+    const size_t revBEnd = revBBase + infoB.slotCount;
+    if (hasDelay && revBEnd + 1u < microcode.size() && (microcode[revBEnd + 1u] >> 28) == 0x1u) {
+        delayMix = mcCoeffNorm(microcode[revBEnd + 1u]);
+    }
+    const size_t mixAIdx = revBEnd + 3u;
+    const size_t mixBIdx = mixAIdx + infoA.extraSlots;
+    if (mixBIdx < microcode.size()) {
+        reverbMix = std::min(1.0f, static_cast<float>(mcCoeff(microcode[mixAIdx])) / 127.0f) * 0.85f;
+        reverbBMix_ = std::min(1.0f, static_cast<float>(mcCoeff(microcode[mixBIdx])) / 127.0f) * 0.85f;
+    }
+    applyLfoParams();
 }
 
 void AlesisFxAsic::syncFromMicrocode() {
@@ -508,20 +637,18 @@ void AlesisFxAsic::syncFromMicrocode() {
         if (configMode == 2u) {
             decodeDelayPair(0x1Cu, 0x00B5C0u, busDelayMix_[1], 0x28u, 0x015E50u, busDelayMix_[2]);
         }
-        decodeReverbParams(0x37u, true);
+        dlyToRevA_ = 0.20f;
+        ReverbParams rev{ reverbDecay, reverbDamp_, reverbMix };
+        if (decodeReverbParams(0x37u, 0x70u, true, rev).slotCount > 0u) {
+            reverbDecay = rev.decay;
+            reverbDamp_ = rev.damp;
+            reverbMix = rev.mix;
+        }
         applyLfoParams();
         return;
     }
     if (configMode == 1u) {
-        busPitchMix_.fill(0.0f);
-        busDelayMix_.fill(0.0f);
-        chorusMix = 0.0f;
-        delayMix = 0.0f;
-        reverbDecay = 0.80f;
-        reverbDamp_ = 0.25f;
-        reverbMix = 0.35f;
-        busRevSend_ = {{ 0.80f, 0.50f, 1.0f, 0.80f }};
-        applyLfoParams();
+        decodeCfg1();
         return;
     }
     if (configMode == 3u) {
@@ -542,7 +669,13 @@ void AlesisFxAsic::syncFromMicrocode() {
             delayMix = std::max(busDelayMix_[0], busDelayMix_[1]);
         }
         decodeDelayPair(0x0Cu, 0x000B00u, busDelayMix_[0], 0x1Cu, 0x00B3C0u, busDelayMix_[1]);
-        decodeReverbParams(0x26u, true);
+        dlyToRevA_ = 0.20f;
+        ReverbParams rev{ reverbDecay, reverbDamp_, reverbMix };
+        if (decodeReverbParams(0x26u, 0x70u, true, rev).slotCount > 0u) {
+            reverbDecay = rev.decay;
+            reverbDamp_ = rev.damp;
+            reverbMix = rev.mix;
+        }
         decodeEqParams(0x5Eu);
         applyLfoParams();
         return;
@@ -566,7 +699,12 @@ void AlesisFxAsic::syncFromMicrocode() {
         reverbMix = mcCoeffNorm(microcode[0x1B]) * 0.65f;
     }
     decodeDelayPair(0x15u, 0x000B00u, busDelayMix_[0], 0x15u, 0x000B00u, 0.0f);
-    decodeReverbParams(0x1Cu, false);
+    dlyToRevA_ = 0.20f;
+    ReverbParams rev{ reverbDecay, reverbDamp_, reverbMix };
+    if (decodeReverbParams(0x1Cu, 0x70u, false, rev).slotCount > 0u) {
+        reverbDecay = rev.decay;
+        reverbDamp_ = rev.damp;
+    }
     decodeEqParams(0x63u);
     applyLfoParams();
 }
@@ -585,15 +723,24 @@ void AlesisFxAsic::processDelay(float inL, float inR, float& outL, float& outR) 
     const int dSampL = std::clamp(delaySamplesL, 1, kDelayBufSize - 1);
     const int dSampR = std::clamp(delaySamplesR, 1, kDelayBufSize - 1);
     const float dFb = std::clamp(delayFeedback, -0.98f, 0.98f);
-    int dReadL = delayIdx_ - dSampL;
-    if (dReadL < 0) dReadL += kDelayBufSize;
-    int dReadR = delayIdx_ - dSampR;
-    if (dReadR < 0) dReadR += kDelayBufSize;
+    const int dReadL = (delayIdx_ + kDelayBufSize - dSampL) & kDelayBufMask;
+    const int dReadR = (delayIdx_ + kDelayBufSize - dSampR) & kDelayBufMask;
     outL = delayBufL_[static_cast<size_t>(dReadL)];
     outR = delayBufR_[static_cast<size_t>(dReadR)];
-    delayBufL_[static_cast<size_t>(delayIdx_)] = flushDenormal(inL + outR * dFb);
-    delayBufR_[static_cast<size_t>(delayIdx_)] = flushDenormal(inR + outL * dFb);
-    if (++delayIdx_ >= kDelayBufSize) delayIdx_ = 0;
+    float writeL = inL + outL * dFb;
+    float writeR = inR + outR * dFb;
+    if (delayMode_ == DelayMode::PingPong) {
+        writeL = inL + outR * dFb;
+        writeR = inR + outL * dFb;
+    }
+    if (delayMode_ == DelayMode::Mono) {
+        const float monoIn = 0.5f * (inL + inR);
+        writeL = monoIn + outL * dFb;
+        writeR = monoIn + outR * dFb;
+    }
+    delayBufL_[static_cast<size_t>(delayIdx_)] = flushDenormal(writeL);
+    delayBufR_[static_cast<size_t>(delayIdx_)] = flushDenormal(writeR);
+    delayIdx_ = (delayIdx_ + 1) & kDelayBufMask;
 }
 
 void AlesisFxAsic::processLeslie(float inL, float inR, float& outL, float& outR) noexcept {
@@ -635,17 +782,20 @@ void AlesisFxAsic::routeConfig(
     float rR = 0.0f;
 
     if (configMode == 1u) {
-        processChorus(s0L * chorusMix, s0R * chorusMix, chL, chR);
-        processDelay(s1L * delayMix, s1R * delayMix, dL, dR);
+        const float dIn = microcodeLoaded_ ? busDelayMix_[0] : delayMix;
+        const float dOut = microcodeLoaded_ ? delayMix : 1.0f;
+        processDelay(s0L * dIn, s0R * dIn, dL, dR);
         float rBL = 0.0f;
         float rBR = 0.0f;
-        reverbA_.process(s0L * busRevSend_[0] + s1L * 0.50f + dL * 0.20f,
-                         s0R * busRevSend_[0] + s1R * 0.50f + dR * 0.20f, revFb, damp, rL, rR);
-        reverbB_.process(s2L * busRevSend_[2] + s3L * busRevSend_[3] + s1L * 0.30f,
-                         s2R * busRevSend_[2] + s3R * busRevSend_[3] + s1R * 0.30f,
-                         std::clamp(revFb * 0.90f, 0.0f, 0.94f), std::clamp(damp * 0.80f, 0.05f, 0.95f), rBL, rBR);
-        wetL = chL + dL + (rL + rBL) * reverbMix;
-        wetR = chR + dR + (rR + rBR) * reverbMix;
+        const float s1ToA = microcodeLoaded_ ? busRevSend_[1] : 0.50f;
+        const float s1ToB = microcodeLoaded_ ? busRevSend_[1] : 0.30f;
+        reverbA_.process(s0L * busRevSend_[0] + s1L * s1ToA + dL * dlyToRevA_,
+                         s0R * busRevSend_[0] + s1R * s1ToA + dR * dlyToRevA_, revFb, damp, rL, rR);
+        reverbB_.process(s2L * busRevSend_[2] + s3L * busRevSend_[3] + s1L * s1ToB,
+                         s2R * busRevSend_[2] + s3R * busRevSend_[3] + s1R * s1ToB,
+                         std::clamp(reverbBDecay_, 0.0f, 0.96f), std::clamp(reverbBDamp_, 0.0f, 0.95f), rBL, rBR);
+        wetL = dL * dOut + rL * reverbMix + rBL * reverbBMix_;
+        wetR = dR * dOut + rR * reverbMix + rBR * reverbBMix_;
         return;
     }
 

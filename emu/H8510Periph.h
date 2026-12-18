@@ -47,6 +47,8 @@ private:
     int subCycles_ = 0;
     int irqBase_ = 40;
     mutable uint8_t readFlags_ = 0;
+    mutable uint8_t temp_ = 0;
+    bool clearPending_ = false;
     H8510Intc& intc_;
 };
 
