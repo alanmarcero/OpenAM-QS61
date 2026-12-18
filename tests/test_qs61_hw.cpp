@@ -766,8 +766,314 @@ int main() {
         }
     }
 
+    // 10. Pass 1 FX ASIC regressions (QS61-P1-01 EQ, QS61-P1-02 Delay modes/1199 ms, QS61-P1-03 real-ROM cfg1)
+    {
+        auto writeMc = [](qs61::AlesisFxAsic& fx, uint8_t slot, uint32_t word) {
+            fx.write8(0x00, static_cast<uint8_t>((word >> 8) & 0xFFu));
+            fx.write8(0x01, static_cast<uint8_t>(word & 0xFFu));
+            fx.write8(0x02, static_cast<uint8_t>((word >> 24) & 0xFFu));
+            fx.write8(0x03, static_cast<uint8_t>((word >> 16) & 0xFFu));
+            fx.write8(0x04, slot);
+        };
+        auto encodeTap = [](uint8_t op, uint8_t coeff, uint32_t addr) -> uint32_t {
+            const uint8_t b3 = static_cast<uint8_t>((op & 0xF0u) | ((addr >> 16) & 0x0Fu));
+            const uint8_t b1 = static_cast<uint8_t>(addr & 0xFFu);
+            const uint8_t b0 = static_cast<uint8_t>((addr >> 8) & 0xFFu);
+            return (static_cast<uint32_t>(b3) << 24) | (static_cast<uint32_t>(coeff) << 16)
+                 | (static_cast<uint32_t>(b1) << 8) | static_cast<uint32_t>(b0);
+        };
+        auto measureEqDb = [](qs61::AlesisFxAsic& fx, bool nyquist) {
+            fx.clearAudioState();
+            fx.reverbMix = 0.0f;
+            fx.chorusMix = 0.0f;
+            fx.delayMix = 0.0f;
+            float lastW = 0.0f;
+            for (int i = 0; i < 4000; ++i) {
+                const float x = nyquist ? ((i & 1) == 0 ? 2.0f : -2.0f) : 2.0f; // directS3=0.5 -> unity 1.0
+                float oL = 0.0f, oR = 0.0f, wL = 0.0f, wR = 0.0f;
+                fx.processSampleSplit(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, x, x, oL, oR, wL, wR);
+                lastW = wL;
+            }
+            return 20.0 * std::log10(std::max(1e-9, static_cast<double>(std::fabs(lastW))));
+        };
+
+        // QS61-P1-01: boost-only Lo/Hi EQ across cfg3 and cfg4 + Lo EQ -3 dB pole corners (30..181 Hz)
+        {
+            static constexpr uint8_t kByteTbl[13] = {
+                0x00, 0x1F, 0x42, 0x6A, 0x96, 0xC7, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+            };
+            static constexpr uint16_t kWordTbl[13] = {
+                0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100,
+                0x013E, 0x0185, 0x01D3, 0x022C, 0x028F, 0x02FE
+            };
+            const int loKs[] = { 0, 3, 6, 9, 12 };
+            const int hiKs[] = { 0, 3, 6, 7, 8, 9 };
+
+            for (int loIdx = 0; loIdx <= 5; ++loIdx) {
+                for (int k : loKs) {
+                    qs61::AlesisFxAsic fx;
+                    writeMc(fx, 0x77u, 0x00000200u);
+                    writeMc(fx, 0x7Au, 0x08000300u);
+                    const uint8_t loFreq = static_cast<uint8_t>(~loIdx & 0xFFu);
+                    const uint8_t cBoost = static_cast<uint8_t>(((kWordTbl[k] * (loIdx + 1)) + 128) >> 8);
+                    writeMc(fx, 0x5Eu, (0x08u << 24) | (static_cast<uint32_t>(cBoost) << 16));
+                    writeMc(fx, 0x5Fu, (0x10u << 24) | (static_cast<uint32_t>(loFreq) << 16));
+                    writeMc(fx, 0x62u, (0x10u << 24) | (0xD6u << 16));
+                    writeMc(fx, 0x64u, (0x08u << 24));
+                    writeMc(fx, 0x65u, (0x10u << 24) | (static_cast<uint32_t>(kByteTbl[k]) << 16));
+                    writeMc(fx, 0x7Fu, 0x10000000u);
+
+                    const double expectedGain = (kByteTbl[k] < 0xFFu)
+                        ? (1.0 + static_cast<double>(kByteTbl[k]) / 256.0)
+                        : std::clamp(1.0 + static_cast<double>(cBoost) / static_cast<double>(loIdx + 1), 2.0, 4.0);
+                    const double expectedDb = 20.0 * std::log10(expectedGain);
+                    const double dcDb = measureEqDb(fx, false);
+                    EXPECT_TRUE(std::fabs(dcDb - expectedDb) < 0.1);
+                    if (k == 0) {
+                        const double nyqDb = measureEqDb(fx, true);
+                        EXPECT_TRUE(std::fabs(dcDb) < 0.05 && std::fabs(nyqDb) < 0.05);
+                    }
+                }
+            }
+
+            // Hi EQ cfg3 sweep (k=0,3,6,7,8,9)
+            double prevHiDb = -100.0;
+            for (int k : hiKs) {
+                qs61::AlesisFxAsic fx;
+                writeMc(fx, 0x77u, 0x00000200u);
+                writeMc(fx, 0x7Au, 0x08000300u);
+                writeMc(fx, 0x5Fu, (0x10u << 24) | (0xFFu << 16));
+                writeMc(fx, 0x65u, (0x10u << 24));
+                writeMc(fx, 0x62u, (0x10u << 24) | (0xD6u << 16));
+                const uint8_t op = (k > 6) ? 0x18u : 0x08u;
+                const uint8_t cHi = (k > 6) ? kByteTbl[(k - 6) * 2] : kByteTbl[k];
+                writeMc(fx, 0x64u, (static_cast<uint32_t>(op) << 24) | (static_cast<uint32_t>(cHi) << 16));
+                writeMc(fx, 0x7Fu, 0x10000000u);
+                const double gHi = ((op == 0x18u) ? 2.0 : 1.0) + static_cast<double>(cHi) / 256.0;
+                const double pHi = static_cast<double>(0xD6) / 256.0;
+                const double expectedNyqDb = 20.0 * std::log10(1.0 + (2.0 * pHi / (1.0 + pHi)) * (gHi - 1.0));
+                const double nyqDb = measureEqDb(fx, true);
+                EXPECT_TRUE(std::fabs(nyqDb - expectedNyqDb) < 0.1);
+                EXPECT_TRUE(nyqDb > prevHiDb);
+                prevHiDb = nyqDb;
+            }
+
+            // cfg4 flat k=0 vs boost k=6/k=9 via small-signal linear overdrive path
+            {
+                auto measureCfg4Db = [&](uint8_t loCut, uint8_t loBoost, uint8_t hiOp, uint8_t hiCoeff, bool nyquist) {
+                    qs61::AlesisFxAsic fx;
+                    writeMc(fx, 0x7Au, 0x1000E800u);
+                    writeMc(fx, 0x7Cu, 0x00000200u);
+                    writeMc(fx, 0x5Eu, 0x10FF2800u); // overdriveMix = 1.0 (linear at x = 0.002)
+                    writeMc(fx, 0x61u, 0x10002800u); // leslieMix = 0
+                    writeMc(fx, 0x1Bu, 0x00000000u); // reverbMix = 0
+                    writeMc(fx, 0x63u, (0x08u << 24) | (static_cast<uint32_t>(loBoost) << 16));
+                    writeMc(fx, 0x64u, (0x10u << 24) | (0xFAu << 16)); // loIdx = 5 (~181 Hz, unity = 6)
+                    writeMc(fx, 0x67u, (0x10u << 24) | (0xD6u << 16));
+                    writeMc(fx, 0x69u, (static_cast<uint32_t>(hiOp) << 24) | (static_cast<uint32_t>(hiCoeff) << 16));
+                    writeMc(fx, 0x6Au, (0x10u << 24) | (static_cast<uint32_t>(loCut) << 16));
+                    writeMc(fx, 0x7Fu, 0x08000300u);
+                    EXPECT_EQ(fx.configMode, 4u);
+                    float lastW = 0.0f;
+                    for (int i = 0; i < 4000; ++i) {
+                        const float x = nyquist ? ((i & 1) == 0 ? 0.002f : -0.002f) : 0.002f;
+                        float oL = 0, oR = 0, wL = 0, wR = 0;
+                        fx.processSampleSplit(0, 0, x, x, 0, 0, 0, 0, 0, 0, oL, oR, wL, wR);
+                        lastW = wL;
+                    }
+                    return 20.0 * std::log10(std::max(1e-9, static_cast<double>(std::fabs(lastW))));
+                };
+                const double refDc = measureCfg4Db(0x00u, 0x06u, 0x08u, 0x00u, false);
+                const double boost6Dc = measureCfg4Db(0xFFu, 0x06u, 0x08u, 0x00u, false);
+                const double boost12Dc = measureCfg4Db(0xFFu, 0x12u, 0x08u, 0x00u, false);
+                EXPECT_TRUE(std::fabs((boost6Dc - refDc) - 6.0206) < 0.1);
+                EXPECT_TRUE(std::fabs((boost12Dc - refDc) - 12.0412) < 0.1);
+                const double refNyq = measureCfg4Db(0x00u, 0x06u, 0x08u, 0x00u, true);
+                const double boost9Nyq = measureCfg4Db(0x00u, 0x06u, 0x18u, 0xFFu, true);
+                const double pHi = static_cast<double>(0xD6) / 256.0;
+                const double exp9NyqDb = 20.0 * std::log10(1.0 + (2.0 * pHi / (1.0 + pHi)) * (2.0 + 255.0 / 256.0 - 1.0));
+                EXPECT_TRUE(std::fabs((boost9Nyq - refNyq) - exp9NyqDb) < 0.1);
+                // Check Lo EQ corner via cfg3 sine sweep at loIdx=0 (~30 Hz) and loIdx=5 (~181 Hz)
+                auto measureLpExcess = [&](int loIdx, double freqHz) {
+                    qs61::AlesisFxAsic f;
+                    writeMc(f, 0x77u, 0x00000200u);
+                    writeMc(f, 0x7Au, 0x08000300u);
+                    writeMc(f, 0x5Eu, (0x08u << 24) | (static_cast<uint32_t>(loIdx + 1) << 16));
+                    writeMc(f, 0x5Fu, (0x10u << 24) | (static_cast<uint32_t>(~loIdx & 0xFFu) << 16));
+                    writeMc(f, 0x62u, (0x10u << 24) | (0xD6u << 16));
+                    writeMc(f, 0x64u, (0x08u << 24));
+                    writeMc(f, 0x65u, (0x10u << 24) | (0xFFu << 16)); // loGain = 2.0 (+1.0 excess LP)
+                    writeMc(f, 0x7Fu, 0x10000000u);
+                    f.reverbMix = 0.0f; f.chorusMix = 0.0f; f.delayMix = 0.0f;
+                    double num = 0.0, den = 0.0;
+                    for (int i = 0; i < 24000; ++i) {
+                        const double s = std::sin(2.0 * 3.14159265358979323846 * freqHz * i / 48000.0);
+                        float oL = 0, oR = 0, wL = 0, wR = 0;
+                        f.processSampleSplit(0, 0, 0, 0, 0, 0, 0, 0, static_cast<float>(2.0 * s), static_cast<float>(2.0 * s), oL, oR, wL, wR);
+                        if (i >= 12000) {
+                            const double ex = static_cast<double>(wL) - s;
+                            num += ex * ex;
+                            den += s * s;
+                        }
+                    }
+                    return std::sqrt(num / std::max(1e-12, den));
+                };
+                const double ex0 = measureLpExcess(0, 29.9);
+                const double ex5 = measureLpExcess(5, 181.2);
+                EXPECT_TRUE(std::fabs(ex0 - 0.7071) < 0.04);
+                EXPECT_TRUE(std::fabs(ex5 - 0.7071) < 0.04);
+            }
+        }
+
+        // QS61-P1-02: 1199 ms delay (57,552 samples), mono equality (no 2/3x R), stereo independence, ping-pong crossfeed
+        {
+            qs61::AlesisFxAsic fx1199;
+            writeMc(fx1199, 0x00u, 0xD0000400u);
+            writeMc(fx1199, 0x01u, encodeTap(0x10u, 0x80u, 0x000500u + 57552u));
+            writeMc(fx1199, 0x02u, 0x08000005u);
+            writeMc(fx1199, 0x03u, encodeTap(0x40u, 0xFFu, 0x000500u + 57552u));
+            writeMc(fx1199, 0x0Du + 0x04u, 0x95002D22u);
+            writeMc(fx1199, 0x0Du + 0x06u, 0xD9006E21u);
+            writeMc(fx1199, 0x38u + 0x04u, 0x96003D99u);
+            writeMc(fx1199, 0x38u + 0x06u, 0xDA007E98u);
+            writeMc(fx1199, 0x5Fu, encodeTap(0x10u, 0xFFu, 0x000500u + 57552u));
+            writeMc(fx1199, 0x7Cu, 0x00FF0200u);
+            writeMc(fx1199, 0x7Fu, 0x08000300u);
+            EXPECT_EQ(fx1199.configMode, 1u);
+            EXPECT_EQ(fx1199.delaySamplesL, 57552);
+            EXPECT_EQ(fx1199.delaySamplesR, 57552);
+            int peakIdx = -1;
+            float peakVal = 0.0f;
+            for (int i = 0; i < 60000; ++i) {
+                const float imp = (i == 0) ? 1.0f : 0.0f;
+                float oL = 0, oR = 0, wL = 0, wR = 0;
+                fx1199.processSampleSplit(0, 0, imp, imp, 0, 0, 0, 0, 0, 0, oL, oR, wL, wR);
+                if (i >= 1000 && std::fabs(wL) > peakVal) { peakVal = std::fabs(wL); peakIdx = i; }
+            }
+            EXPECT_EQ(peakIdx, 57552);
+
+            auto makeCfg0Delay = [&](uint32_t w0C, uint32_t w0E) {
+                qs61::AlesisFxAsic f;
+                writeMc(f, 0x6Au, 0x10002000u);
+                writeMc(f, 0x6Bu, 0x10FF2000u);
+                writeMc(f, 0x0Cu, w0C);
+                writeMc(f, 0x0Eu, w0E);
+                writeMc(f, 0x7Au, 0x10000100u);
+                writeMc(f, 0x7Cu, 0x00000200u);
+                writeMc(f, 0x7Fu, 0x08000300u);
+                f.reverbMix = 0.0f;
+                f.chorusMix = 0.0f;
+                return f;
+            };
+            // Mono d=600: equal L/R at 600, zero at 400 (no fabricated 2/3x right tap)
+            {
+                auto fm = makeCfg0Delay(encodeTap(0x10u, 0x80u, 0x000D00u + 600u), 0x10000000u);
+                EXPECT_EQ(fm.delaySamplesL, 600);
+                EXPECT_EQ(fm.delaySamplesR, 600);
+                float rAt400 = 0.0f, lAt600 = 0.0f, rAt600 = 0.0f;
+                for (int i = 0; i < 700; ++i) {
+                    const float imp = (i == 0) ? 1.0f : 0.0f;
+                    float oL = 0, oR = 0, wL = 0, wR = 0;
+                    fm.processSampleSplit(0, 0, imp, imp, 0, 0, 0, 0, 0, 0, oL, oR, wL, wR);
+                    if (i == 400) rAt400 = wR;
+                    if (i == 600) { lAt600 = wL; rAt600 = wR; }
+                }
+                EXPECT_TRUE(std::fabs(rAt400) < 1e-6f && std::fabs(lAt600 - 1.0f) < 1e-5f && std::fabs(rAt600 - 1.0f) < 1e-5f);
+            }
+            // Stereo dL=500, dR=800: independent L->L and R->R
+            {
+                auto fs = makeCfg0Delay(encodeTap(0x90u, 0x80u, 0x000D00u + 500u),
+                                        encodeTap(0x40u, 0x80u, 0x000D00u + 0x5460u + 800u));
+                EXPECT_EQ(fs.delaySamplesL, 500);
+                EXPECT_EQ(fs.delaySamplesR, 800);
+                float maxR = 0.0f, l500 = 0.0f, l1000 = 0.0f;
+                for (int i = 0; i < 1200; ++i) {
+                    const float impL = (i == 0) ? 1.0f : 0.0f;
+                    float oL = 0, oR = 0, wL = 0, wR = 0;
+                    fs.processSampleSplit(0, 0, impL, 0.0f, 0, 0, 0, 0, 0, 0, oL, oR, wL, wR);
+                    maxR = std::max(maxR, std::fabs(wR));
+                    if (i == 500) l500 = wL;
+                    if (i == 1000) l1000 = wL;
+                }
+                EXPECT_TRUE(maxR < 1e-6f && l500 > 0.9f && l1000 > 0.4f);
+            }
+            // Ping-pong d0=1000, dBounce=500: L at 500, R at 1000, L at 1500
+            {
+                auto fp = makeCfg0Delay(encodeTap(0x90u, 0x80u, 0x000D00u + 1000u),
+                                        encodeTap(0x30u, 0xFFu, 0x000D00u + 500u));
+                EXPECT_EQ(fp.delaySamplesL, 500);
+                EXPECT_EQ(fp.delaySamplesR, 500);
+                float l500 = 0.0f, r500 = 0.0f, l1000 = 0.0f, r1000 = 0.0f, l1500 = 0.0f;
+                for (int i = 0; i < 1600; ++i) {
+                    const float impL = (i == 0) ? 1.0f : 0.0f;
+                    float oL = 0, oR = 0, wL = 0, wR = 0;
+                    fp.processSampleSplit(0, 0, impL, 0.0f, 0, 0, 0, 0, 0, 0, oL, oR, wL, wR);
+                    if (i == 500) { l500 = wL; r500 = wR; }
+                    if (i == 1000) { l1000 = wL; r1000 = wR; }
+                    if (i == 1500) l1500 = wL;
+                }
+                EXPECT_TRUE(l500 > 0.9f && std::fabs(r500) < 1e-6f
+                            && std::fabs(l1000) < 1e-6f && r1000 > 0.4f && l1500 > 0.15f);
+            }
+        }
+
+        // QS61-P1-03: real-ROM cfg1 (2 REVRBS) including 47-slot Gate/Reverse and >1000 ms delay
+        {
+            qs61::Qs61Board qs;
+            qs.loadRom(rom.data(), rom.size());
+            qs.setTurboMidi(true);
+            qs.runMs(1100.0);
+            auto waitFx = [&]() {
+                uint64_t prev = 0;
+                for (int i = 0; i < 30; ++i) {
+                    qs.runMs(40.0);
+                    if (i >= 4 && qs.fxAsic.microcodeUploads == prev && !qs.fxAsic.muted) break;
+                    prev = qs.fxAsic.microcodeUploads;
+                }
+            };
+            pressBtn(qs, qs61::ButtonId::EDIT);
+            pressBtn(qs, qs61::ButtonId::EDIT);
+            for (int i = 0; i < 6 && qs.fxAsic.configMode != 1u; ++i) {
+                pressBtn(qs, qs.fxAsic.configMode == 0u ? qs61::ButtonId::VALUE_UP : qs61::ButtonId::VALUE_DOWN);
+                waitFx();
+            }
+            EXPECT_EQ(qs.fxAsic.configMode, 1u);
+            const uint16_t fxPtr = static_cast<uint16_t>((static_cast<uint16_t>(qs.sram[0x00F8]) << 8) | qs.sram[0x00F9]);
+            qs.sram[fxPtr + 1] = 119; // 1190 ms -> 57,120 samples (> 48,000)
+            qs.sram[fxPtr + 2] = 0;
+            qs.sram[fxPtr + 3] = 60;
+            qs.sram[fxPtr + 5] = 80;
+            qs.sram[fxPtr + 11] = 5;  // Gate (47 slots)
+            qs.sram[fxPtr + 27] = 6;  // Reverse (47 slots)
+            qs.sram[fxPtr + 34] = 85; // Reverb B decay
+            qs.sram[fxPtr + 38] = 60; // Reverb B mix
+            pressBtn(qs, qs61::ButtonId::VALUE_UP); waitFx();
+            pressBtn(qs, qs61::ButtonId::VALUE_DOWN); waitFx();
+            EXPECT_EQ(qs.fxAsic.configMode, 1u);
+            EXPECT_EQ(qs.fxAsic.delaySamplesL, 57120);
+            EXPECT_EQ(qs.fxAsic.delaySamplesR, 57120);
+            // Distinct A vs B mix/tails when exciting bus 0 (RevA) vs bus 2 (RevB)
+            qs.fxAsic.clearAudioState();
+            double eA = 0.0, eB = 0.0;
+            for (int i = 0; i < 8000; ++i) {
+                const float imp = (i == 0) ? 1.0f : 0.0f;
+                float oL = 0, oR = 0, wL = 0, wR = 0;
+                qs.fxAsic.processSampleSplit(0, 0, imp, imp, 0, 0, 0, 0, 0, 0, oL, oR, wL, wR);
+                eA += static_cast<double>(wL) * wL + static_cast<double>(wR) * wR;
+            }
+            qs.fxAsic.clearAudioState();
+            for (int i = 0; i < 8000; ++i) {
+                const float imp = (i == 0) ? 1.0f : 0.0f;
+                float oL = 0, oR = 0, wL = 0, wR = 0;
+                qs.fxAsic.processSampleSplit(0, 0, 0, 0, 0, 0, imp, imp, 0, 0, oL, oR, wL, wR);
+                eB += static_cast<double>(wL) * wL + static_cast<double>(wR) * wR;
+            }
+            EXPECT_TRUE(eB > 0.01 && eB > eA * 2.0);
+        }
+    }
+
     if (gFailures == 0) {
-        std::printf("test_qs61_hw: ALL 9 REAL-ROM HARDWARE & ACOUSTIC TESTS PASSED\n");
+        std::printf("test_qs61_hw: ALL 10 REAL-ROM HARDWARE & ACOUSTIC TESTS PASSED\n");
         return 0;
     }
     std::printf("test_qs61_hw: %d FAILURES\n", gFailures);

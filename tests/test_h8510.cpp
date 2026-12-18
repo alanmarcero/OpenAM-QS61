@@ -986,7 +986,7 @@ void testBoardClockAndFxSafetyRegressions() {
     EXPECT_TRUE(std::fabs(board.panel.masterVolume - 1.20f) < 1e-4f);
     EXPECT_TRUE(std::fabs(board.fxAsic.fxWetScale - 1.40f) < 1e-4f);
 
-    // FxAsic rejects NaN/Inf inputs cleanly and resets reverb params on configMode == 1
+    // FxAsic rejects NaN/Inf inputs cleanly and decodes cfg1 (2 REVRBS) from microcode rather than a stub
     const float nanVal = std::numeric_limits<float>::quiet_NaN();
     float oL = 0.0f, oR = 0.0f, wL = 0.0f, wR = 0.0f;
     board.fxAsic.processSampleSplit(nanVal, nanVal, nanVal, nanVal, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, oL, oR, wL, wR);
@@ -1005,10 +1005,26 @@ void testBoardClockAndFxSafetyRegressions() {
     };
     writeMc(0x00u, 0xD0000400u);
     writeMc(0x01u, 0x10000005u);
-    writeMc(0x7Cu, 0x00000200u);
+    writeMc(0x7Cu, 0x00FF0200u);
+    writeMc(0x7Eu, 0x00FF0300u);
     writeMc(0x7Fu, 0x08000300u);
     EXPECT_EQ(board.fxAsic.configMode, 1u);
-    EXPECT_TRUE(board.fxAsic.reverbMix > 0.2f && board.fxAsic.reverbDecay > 0.5f);
+    // Header-only cfg1 without reverb templates must not invent hardcoded values.
+    EXPECT_TRUE(board.fxAsic.reverbMix == 0.0f && std::fabs(board.fxAsic.reverbDecay - 0.1f) < 1e-6f);
+    // Populate cfg1 Plate A @ 0x0D (38 slots, extra=6), Plate B @ 0x38 (38 slots), mixA @ 0x61, mixB @ 0x67.
+    writeMc(0x0Du + 0x04u, 0x95002D22u);
+    writeMc(0x0Du + 0x06u, 0xD9006E21u);
+    writeMc(0x0Du + 0x08u, 0x95805FD1u);
+    writeMc(0x0Du + 0x0Bu, 0x11C07321u);
+    writeMc(0x38u + 0x04u, 0x96003D99u);
+    writeMc(0x38u + 0x06u, 0xDA007E98u);
+    writeMc(0x38u + 0x08u, 0x97306F48u);
+    writeMc(0x38u + 0x0Bu, 0x12808398u);
+    writeMc(0x61u, 0x1160EFC2u);
+    writeMc(0x67u, 0x1320FF39u);
+    writeMc(0x7Fu, 0x08000300u);
+    EXPECT_EQ(board.fxAsic.configMode, 1u);
+    EXPECT_TRUE(board.fxAsic.reverbMix > 0.6f && board.fxAsic.reverbDecay > 0.7f);
 
     // SG ASIC Card A fallback effEnd must not spill across 0xC00000 into Card B
     std::vector<uint8_t> cardB(64u, 0x7Fu);
@@ -1176,6 +1192,69 @@ void testRemainingMinorGapFixes() {
     }
 }
 
+void testFrtTempAndCclraTiming() {
+    qs61::H8510Intc intc;
+    qs61::H8500Frt frt(intc, 40);
+
+    // 1. OCRA/OCRB/TCNT high-byte writes stage in TEMP and commit atomically on low-byte write.
+    frt.write8(0, 0x20u); // OCIAE, phi/4
+    frt.tcnt = 0x00FEu;
+    frt.ocra = 0x0200u;
+    frt.write8(4, 0x01u); // OCRAH = 0x01 staged only; live OCRA stays 0x0200
+    EXPECT_EQ(frt.ocra, 0x0200u);
+    frt.step(16); // 4 ticks -> TCNT = 0x0102; must not match transient 0x0100
+    EXPECT_EQ(frt.tcnt, 0x0102u);
+    EXPECT_EQ(frt.tsr & 0x20u, 0u);
+    frt.write8(5, 0x05u); // OCRAL commits (0x01 << 8) | 0x05
+    EXPECT_EQ(frt.ocra, 0x0105u);
+
+    frt.ocrb = 0x4455u;
+    frt.write8(6, 0x12u);
+    EXPECT_EQ(frt.ocrb, 0x4455u);
+    frt.write8(7, 0x34u);
+    EXPECT_EQ(frt.ocrb, 0x1234u);
+
+    frt.tcnt = 0x0010u;
+    frt.write8(2, 0x55u);
+    EXPECT_EQ(frt.tcnt, 0x0010u);
+    frt.write8(3, 0xAAu);
+    EXPECT_EQ(frt.tcnt, 0x55AAu);
+
+    // 2. Reading TCNTH latches low byte into TEMP so rollover before TCNTL cannot tear.
+    frt.reset();
+    frt.write8(0, 0x00u); // phi/4
+    frt.tcnt = 0x00FFu;
+    EXPECT_EQ(frt.read8(2), 0x00u);
+    frt.step(4); // 1 tick -> live TCNT is now 0x0100
+    EXPECT_EQ(frt.tcnt, 0x0100u);
+    EXPECT_EQ(frt.read8(3), 0xFFu);
+
+    // 3. CCLRA=1 clears TCNT on the clock cycle after the OCRA match (period = OCRA + 1 = 6 ticks).
+    frt.reset();
+    frt.ocra = 5u;
+    frt.ocrb = 0u;
+    frt.write8(1, 0x01u); // CCLRA = 1
+    frt.write8(0, 0x20u); // OCIAE, phi/4
+    for (int t = 1; t <= 4; ++t) {
+        frt.step(4);
+        EXPECT_EQ(frt.tcnt, static_cast<uint16_t>(t));
+        EXPECT_EQ(frt.tsr & 0x20u, 0u);
+    }
+    frt.step(4); // tick 5: match sets OCFA, TCNT still reads 5
+    EXPECT_EQ(frt.tcnt, 5u);
+    EXPECT_EQ(frt.tsr & 0x20u, 0x20u);
+    frt.step(4); // tick 6: deferred clear resets TCNT to 0 without spurious OCFB
+    EXPECT_EQ(frt.tcnt, 0u);
+    EXPECT_EQ(frt.tsr & 0x40u, 0u);
+    frt.step(4 * 5); // ticks 7..11: next match at tick 11 (period = 6)
+    EXPECT_EQ(frt.tcnt, 5u);
+    frt.step(4 * 1); // tick 12: clear to 0
+    EXPECT_EQ(frt.tcnt, 0u);
+    // Bulk stepping 4*6 + 5 ticks must match tick-by-tick phase (TCNT == 5).
+    frt.step(4 * (4 * 6 + 5));
+    EXPECT_EQ(frt.tcnt, 5u);
+}
+
 } // namespace
 
 int main() {
@@ -1192,9 +1271,10 @@ int main() {
     testQCardSlotIsolationAndPriority();
     testBoardClockAndFxSafetyRegressions();
     testRemainingMinorGapFixes();
+    testFrtTempAndCclraTiming();
 
     if (gFailures == 0) {
-        std::printf("test_h8510: ALL 13 TESTS PASSED\n");
+        std::printf("test_h8510: ALL 14 TESTS PASSED\n");
         return 0;
     }
     std::printf("test_h8510: %d FAILURES\n", gFailures);

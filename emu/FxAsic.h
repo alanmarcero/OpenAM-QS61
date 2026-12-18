@@ -144,6 +144,23 @@ private:
         float process(float x, float loPole, float loGain, float hiPole, float hiGain) noexcept;
     };
 
+    struct ReverbDecodeInfo {
+        size_t slotCount = 0;
+        size_t extraSlots = 0;
+    };
+
+    struct ReverbParams {
+        float decay = 0.80f;
+        float damp = 0.25f;
+        float mix = 0.35f;
+    };
+
+    enum class DelayMode : uint8_t {
+        Mono,
+        Stereo,
+        PingPong
+    };
+
     static constexpr float flushDenormal(float x) noexcept {
         // Also zeroes NaN (where both comparisons evaluate false) so IIR state cannot latch NaN.
         return (!(x <= -1e-20f) && !(x >= 1e-20f)) ? 0.0f : x;
@@ -155,10 +172,12 @@ private:
     void updateParamReg(uint8_t addr, uint16_t value) noexcept;
     void applyLfoParams() noexcept;
     void syncFromMicrocode();
-    void decodeReverbParams(size_t revBase, bool readMix) noexcept;
+    ReverbDecodeInfo decodeReverbParams(size_t revBase, uint8_t baseLo, bool readMix, ReverbParams& out) const noexcept;
     void decodeEqParams(size_t eqBase) noexcept;
-    void decodeDelayTap(size_t slot, uint32_t baseAddr, int& outSamples, float& outFb) const noexcept;
+    bool decodeDelayTap(size_t slot, uint32_t baseAddr, int& outSamples, float& outFb) const noexcept;
+    bool decodeDelayBus(size_t slot, uint32_t baseAddr, int& outL, int& outR, float& outFb, DelayMode& outMode) const noexcept;
     void decodeDelayPair(size_t slot0, uint32_t base0, float mix0, size_t slot1, uint32_t base1, float mix1) noexcept;
+    void decodeCfg1() noexcept;
     void processChorus(float inL, float inR, float& outL, float& outR) noexcept;
     void processDelay(float inL, float inR, float& outL, float& outR) noexcept;
     void processLeslie(float inL, float inR, float& outL, float& outR) noexcept;
@@ -180,6 +199,11 @@ private:
     std::array<float, 4> busRevSend_{{ 0.50f, 0.25f, 1.0f, 0.50f }};
     float chorusDepthSamples_ = 140.0f;
     float reverbDamp_ = 0.25f;
+    float reverbBDecay_ = 0.72f;
+    float reverbBDamp_ = 0.20f;
+    float reverbBMix_ = 0.35f;
+    float dlyToRevA_ = 0.20f;
+    DelayMode delayMode_ = DelayMode::Stereo;
     float leslieMix_ = 0.70f;
     float overdriveMix_ = 0.70f;
     float overdriveDrive_ = 3.5f;
