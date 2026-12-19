@@ -583,6 +583,18 @@ int runStuckNoteVerification(const juce::File& rom) {
         check(held > 0.01f && tail < kSilencePeak, "Two scale-locked keys on one note both release", held, tail);
     }
 
+    // VST3 hosts may deliver events in a zero-sample process call.
+    {
+        auto proc = makeOrganProcessor(rom);
+        const float held = renderPeak(*proc, chordEvents(true, 0), 0.5);
+        juce::AudioBuffer<float> empty(2, 0);
+        auto off = chordEvents(false, 0);
+        proc->processBlock(empty, off);
+        renderPeak(*proc, {}, 2.5);
+        const float tail = renderPeak(*proc, {}, 0.5);
+        check(held > 0.01f && tail < kSilencePeak, "Note-offs in a zero-sample block release the chord", held, tail);
+    }
+
     std::printf("QS61 Stuck Note Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
 }
