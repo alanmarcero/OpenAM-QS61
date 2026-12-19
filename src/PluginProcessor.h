@@ -116,6 +116,7 @@ public:
     void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -397,6 +398,7 @@ private:
     std::atomic<int> activeResampLatency_{ 0 };
     bool wasResampBypassed_ = true;
     bool wasPostFxEnabled_ = false;
+    bool bypassReleasedNotes_ = false;
     PolyphaseResampler resamp_;
     std::vector<float> buf48L_;
     std::vector<float> buf48R_;
