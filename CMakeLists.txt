@@ -153,5 +153,9 @@ if(QS61_BUILD_PLUGIN)
             juce::juce_gui_extra
             juce::juce_recommended_config_flags)
         add_test(NAME qs61_ui_suite_checks COMMAND AlesisQS61Shot --verify-ui)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
+            add_test(NAME qs61_stuck_notes COMMAND AlesisQS61Shot --verify-stuck-notes
+                "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
+        endif()
     endif()
 endif()

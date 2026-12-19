@@ -478,6 +478,97 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
     return fails;
 }
 
+constexpr int kStuckNoteMaxBlock = 4096;
+constexpr float kSilencePeak = 1.0e-4f;
+
+// Renders `seconds` of host blocks, delivers `midi` in the first block, and returns the output peak.
+float renderPeak(AlesisQs61Processor& proc, const juce::MidiBuffer& midi, double seconds, int blockSize = 512) {
+    juce::AudioBuffer<float> buf(2, blockSize);
+    juce::MidiBuffer pending = midi;
+    float peak = 0.0f;
+    const int blocks = static_cast<int>(std::ceil(seconds * 48000.0 / blockSize));
+    for (int b = 0; b < blocks; ++b) {
+        buf.clear();
+        proc.processBlock(buf, pending);
+        pending.clear();
+        peak = std::max(peak, buf.getMagnitude(0, blockSize));
+    }
+    return peak;
+}
+
+// Boots the firmware on Preset1 024 WhitrShade, an organ that sustains for as long as a key is held.
+std::unique_ptr<AlesisQs61Processor> makeOrganProcessor(const juce::File& rom) {
+    auto proc = std::make_unique<AlesisQs61Processor>();
+    // Non-realtime renders Virtual SROM waves synchronously, so every run renders the same audio.
+    proc->setNonRealtime(true);
+    proc->setPlayConfigDetails(0, 2, 48000.0, kStuckNoteMaxBlock);
+    proc->prepareToPlay(48000.0, kStuckNoteMaxBlock);
+    proc->loadFirmwareFile(rom, false, nullptr, false);
+    juce::MidiBuffer select;
+    select.addEvent(juce::MidiMessage::controllerEvent(1, 0, 1), 0);
+    select.addEvent(juce::MidiMessage::programChange(1, 24), 0);
+    renderPeak(*proc, select, 0.5);
+    return proc;
+}
+
+constexpr int kChord[6] = { 48, 55, 60, 64, 67, 72 };
+
+juce::MidiBuffer chordEvents(bool on, int samplePos) {
+    juce::MidiBuffer midi;
+    for (int note : kChord) {
+        midi.addEvent(on ? juce::MidiMessage::noteOn(1, note, uint8_t(110)) : juce::MidiMessage::noteOff(1, note),
+                      samplePos);
+    }
+    return midi;
+}
+
+int runStuckNoteVerification(const juce::File& rom) {
+    int fails = 0;
+    auto check = [&](bool cond, const char* msg, float held, float tail) {
+        std::printf("%s: %s (held peak %.4f, tail peak %.6f)\n", cond ? "ok" : "QS61 STUCK NOTE FAIL", msg, held, tail);
+        if (!cond) ++fails;
+    };
+    if (!rom.existsAsFile()) {
+        std::printf("QS61 Stuck Note Verification: SKIPPED (no QS6.1 firmware at %s)\n", rom.getFullPathName().toRawUTF8());
+        return 0;
+    }
+
+    // Control: a chord at the last sample of a block releases at the first sample of a later block.
+    {
+        auto proc = makeOrganProcessor(rom);
+        const float held = renderPeak(*proc, chordEvents(true, 511), 0.5);
+        renderPeak(*proc, chordEvents(false, 0), 2.5);
+        const float tail = renderPeak(*proc, {}, 0.5);
+        check(held > 0.01f && tail < kSilencePeak, "Chord on/off in 512-sample blocks goes silent", held, tail);
+    }
+
+    // Control: note-on velocity 0 releases in 64-sample blocks.
+    {
+        auto proc = makeOrganProcessor(rom);
+        const float held = renderPeak(*proc, chordEvents(true, 0), 0.5, 64);
+        juce::MidiBuffer off;
+        for (int note : kChord) off.addEvent(juce::MidiMessage::noteOn(1, note, uint8_t(0)), 63);
+        renderPeak(*proc, off, 2.5, 64);
+        const float tail = renderPeak(*proc, {}, 0.5, 64);
+        check(held > 0.01f && tail < kSilencePeak, "Velocity-0 note-offs in 64-sample blocks go silent", held, tail);
+    }
+
+    // A note-off that arrives while the host bypasses the plugin must still release the note.
+    {
+        auto proc = makeOrganProcessor(rom);
+        const float held = renderPeak(*proc, chordEvents(true, 0), 0.5);
+        juce::AudioBuffer<float> buf(2, 512);
+        auto off = chordEvents(false, 0);
+        proc->processBlockBypassed(buf, off);
+        renderPeak(*proc, {}, 2.5);
+        const float tail = renderPeak(*proc, {}, 0.5);
+        check(held > 0.01f && tail < kSilencePeak, "Note-off sent during host bypass releases the chord", held, tail);
+    }
+
+    std::printf("QS61 Stuck Note Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
+    return fails;
+}
+
 int validateVst3Bundle(const juce::String& vst3Path, bool allowNoRom) {
     juce::File f(vst3Path);
     if (!f.exists()) {
@@ -586,6 +677,9 @@ int main(int argc, char** argv) {
 
     if (argc >= 3 && juce::String(argv[1]) == "--validate-vst3") {
         return validateVst3Bundle(argv[2], allowNoRom);
+    }
+    if (argc >= 3 && juce::String(argv[1]) == "--verify-stuck-notes") {
+        return runStuckNoteVerification(juce::File(argv[2])) == 0 ? 0 : 1;
     }
 
     AlesisQs61Processor proc;

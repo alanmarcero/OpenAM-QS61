@@ -2133,8 +2133,18 @@ void AlesisQs61Processor::emitOutgoingMidi(juce::MidiBuffer& midiMessages) {
     }
 }
 
+void AlesisQs61Processor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) {
+    // Note-offs sent during a host bypass never reach the firmware, so queue one panic for resume.
+    if (!bypassReleasedNotes_) {
+        allNotesOff();
+        bypassReleasedNotes_ = true;
+    }
+    buffer.clear();
+}
+
 void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) {
     juce::ScopedNoDenormals noDenormals;
+    bypassReleasedNotes_ = false;
     const auto t0 = std::chrono::steady_clock::now();
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0) return;
