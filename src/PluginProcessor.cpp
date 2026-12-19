@@ -2147,7 +2147,12 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     bypassReleasedNotes_ = false;
     const auto t0 = std::chrono::steady_clock::now();
     const int numSamples = buffer.getNumSamples();
-    if (numSamples <= 0) return;
+    if (numSamples <= 0) {
+        // VST3 hosts can send events in a zero-sample call; play them at the start of the next block.
+        queuePendingMidi(midiMessages);
+        midiMessages.clear();
+        return;
+    }
 
     buffer.clear();
     const int totalBufCh = buffer.getNumChannels();
