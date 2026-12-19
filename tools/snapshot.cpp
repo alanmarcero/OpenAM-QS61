@@ -565,6 +565,24 @@ int runStuckNoteVerification(const juce::File& rom) {
         check(held > 0.01f && tail < kSilencePeak, "Note-off sent during host bypass releases the chord", held, tail);
     }
 
+    // C major scale lock maps keys 60 and 61 to note 60; the firmware stacks both note-ons.
+    {
+        auto proc = makeOrganProcessor(rom);
+        auto settings = proc->getExtendedSettings();
+        settings.rt.scaleLockType = static_cast<int>(suite::ScaleLockType::Major);
+        proc->applyExtendedSettings(settings);
+        juce::MidiBuffer on;
+        on.addEvent(juce::MidiMessage::noteOn(1, 60, uint8_t(110)), 0);
+        on.addEvent(juce::MidiMessage::noteOn(1, 61, uint8_t(110)), 0);
+        const float held = renderPeak(*proc, on, 0.5);
+        juce::MidiBuffer off;
+        off.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+        off.addEvent(juce::MidiMessage::noteOff(1, 61), 0);
+        renderPeak(*proc, off, 2.5);
+        const float tail = renderPeak(*proc, {}, 0.5);
+        check(held > 0.01f && tail < kSilencePeak, "Two scale-locked keys on one note both release", held, tail);
+    }
+
     std::printf("QS61 Stuck Note Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
 }

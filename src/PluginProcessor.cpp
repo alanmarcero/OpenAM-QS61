@@ -1688,10 +1688,10 @@ void AlesisQs61Processor::emitNoteOffLocked(uint8_t ch0, int rawNote, int relVel
         activeNotes_[write++] = n;
     }
     activeNoteCount_ = write;
-    if (stillHeld) return;
 
+    // The firmware stacks note-ons for one note and needs a note-off for each, so stillHeld only gates the key display.
     const int k = mapped - 36;
-    if (k >= 0 && k < 61) {
+    if (!stillHeld && k >= 0 && k < 61) {
         midiKeyChanMask_[static_cast<size_t>(k)] &= static_cast<uint16_t>(~(1u << ch0));
         midiKeys_[static_cast<size_t>(k)] = (midiKeyChanMask_[static_cast<size_t>(k)] != 0u);
     }
