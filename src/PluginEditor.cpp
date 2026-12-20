@@ -277,6 +277,7 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
                                       if (safe->patchBrowser_) safe->patchBrowser_->reload();
                                   });
     };
+    cb.onRescan = [this] { processor_.rebuildPatchManagerBanks(); };
     cb.onClose = [this] { ++auditionSeq_; patchBrowser_.reset(); repaint(); };
 
     patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
