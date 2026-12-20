@@ -285,7 +285,7 @@ private:
         char soundFontFileName[128]{};
     };
 
-    struct TimedButton { qs61::ButtonId id = qs61::ButtonId::NUM_0; int remaining48k = 0; bool active = false; };
+    struct TimedButton { qs61::ButtonId id = qs61::ButtonId::NUM_0; int remaining48k = 0; bool active = false; bool releaseWhenDone = true; };
     struct TimedNoteOff { int midiNote = 60; int remaining48k = 0; bool active = false; };
     struct ActiveNote {
         uint8_t channel = 0;
