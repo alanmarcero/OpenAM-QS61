@@ -366,15 +366,49 @@ int main() {
         qs.loadRom(rom.data(), rom.size());
         qs.runMs(1000.0);
 
+        struct PatchNameCheck { qs61::ButtonId grp; qs61::ButtonId num; const char* expected; };
+        const PatchNameCheck matrixChecks[] = {
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_0, "TrueStereo" },
+            { qs61::ButtonId::GRP_10,  qs61::ButtonId::NUM_0, "Clavitube" },
+            { qs61::ButtonId::GRP_20,  qs61::ButtonId::NUM_0, "Real Prc B" },
+            { qs61::ButtonId::GRP_30,  qs61::ButtonId::NUM_0, "Steel Ride" },
+            { qs61::ButtonId::GRP_40,  qs61::ButtonId::NUM_0, "BigUpright" },
+            { qs61::ButtonId::GRP_40,  qs61::ButtonId::NUM_3, "Slap It!" },
+            { qs61::ButtonId::GRP_50,  qs61::ButtonId::NUM_0, "Violinist" },
+            { qs61::ButtonId::GRP_60,  qs61::ButtonId::NUM_0, "FlugelSolo" },
+            { qs61::ButtonId::GRP_70,  qs61::ButtonId::NUM_0, "LyricFlute" },
+            { qs61::ButtonId::GRP_80,  qs61::ButtonId::NUM_0, "Ooh Choir" },
+            { qs61::ButtonId::GRP_90,  qs61::ButtonId::NUM_0, "Quadratix" },
+            { qs61::ButtonId::GRP_100, qs61::ButtonId::NUM_0, "Porta Lead" },
+            { qs61::ButtonId::GRP_110, qs61::ButtonId::NUM_0, "Synergy MW" },
+            { qs61::ButtonId::GRP_120, qs61::ButtonId::NUM_0, "DM5 Drums" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_1, "Titanium88" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_2, "OctavPiano" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_3, "PianoMorph" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_4, "BellPianah" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_5, "Rayz Roadz" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_6, "QS Tines" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_7, "ClascWurly" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_8, "FM E Piano" },
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_9, "Wave Piano" },
+        };
+        for (const auto& mc : matrixChecks) {
+            pressBtn(qs, mc.grp);
+            pressBtn(qs, mc.num);
+            const std::string line0 = qs.lcd.getLines()[0];
+            EXPECT_TRUE(line0.find(mc.expected) != std::string::npos);
+        }
+
         struct PresetCheck { qs61::ButtonId grp; qs61::ButtonId num; int note; };
         const PresetCheck checks[] = {
             { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_0, 60 }, // 000 TrueStereo (Grand Piano)
             { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_1, 60 }, // 001 Titanium88
-            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_6, 60 }, // 006 QS Tines / EP
-            { qs61::ButtonId::GRP_10,  qs61::ButtonId::NUM_0, 48 }, // 010 Chromatic / Clav / Bass
-            { qs61::ButtonId::GRP_20,  qs61::ButtonId::NUM_0, 60 }, // 020 Organ / Strings
-            { qs61::ButtonId::GRP_30,  qs61::ButtonId::NUM_0, 60 }, // 030 Brass / Guitar
-            { qs61::ButtonId::GRP_50,  qs61::ButtonId::NUM_0, 60 }, // 050 Voice / Strings
+            { qs61::ButtonId::GRP_00,  qs61::ButtonId::NUM_6, 60 }, // 006 QS Tines
+            { qs61::ButtonId::GRP_10,  qs61::ButtonId::NUM_0, 48 }, // 010 Clavitube
+            { qs61::ButtonId::GRP_20,  qs61::ButtonId::NUM_0, 60 }, // 020 Real Prc B
+            { qs61::ButtonId::GRP_30,  qs61::ButtonId::NUM_0, 60 }, // 030 Steel Ride
+            { qs61::ButtonId::GRP_40,  qs61::ButtonId::NUM_0, 48 }, // 040 BigUpright
+            { qs61::ButtonId::GRP_50,  qs61::ButtonId::NUM_0, 60 }, // 050 Violinist
             { qs61::ButtonId::GRP_120, qs61::ButtonId::NUM_0, 36 }, // 120 DM5 Drums
         };
 

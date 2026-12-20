@@ -567,8 +567,8 @@ void Qs61Panel::paintFrontPanelSilkscreen(juce::Graphics& g) {
 
     // Subtle Sound-Group category strip neatly tucked between 00..120 and 0..9 for instant VSTi browsing
     static constexpr const char* kGroupCats[13] = {
-        "PIANO", "CHROM", "ORGAN", "GUITAR", "BASS", "STRNG", "BRASS",
-        "WINDS", "SYN 1", "SYN 2", "SYN 3", "RHYTHM", "DRUMS"
+        "PIANO", "CLAV/KY", "RHYTHM", "PERC", "BASS", "STRNG", "BRASS",
+        "WDWIND", "VOICE", "SYN PAD", "LEAD", "SYNTH", "DRUMS"
     };
     g.setColour(juce::Colour(0xFF8C96A3));
     g.setFont(juce::FontOptions(6.6f, juce::Font::bold));

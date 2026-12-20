@@ -1413,18 +1413,39 @@ void AlesisQs61Processor::drainUiCommandsLocked(const suite::RtSettings& rt) {
     UiCmd cmd;
     while (uiCmdFifo_.pop(cmd)) {
         switch (cmd.type) {
-            case CmdType::ButtonState:
-                board_.setButton(static_cast<qs61::ButtonId>(cmd.arg1), cmd.arg2 != 0);
-                break;
-            case CmdType::ButtonTap: {
+            case CmdType::ButtonState: {
+                constexpr int kMinHold48k = 2400; // 50 ms so quick mouse clicks register on H8/510 scan
                 const auto bid = static_cast<qs61::ButtonId>(cmd.arg1);
-                board_.setButton(bid, true);
+                if (cmd.arg2 != 0) {
+                    board_.setButton(bid, true);
+                    TimedButton* slot = nullptr;
+                    for (auto& tb : timedButtons_) {
+                        if (tb.active && tb.id == bid) { slot = &tb; break; }
+                        if (slot == nullptr && !tb.active) slot = &tb;
+                    }
+                    if (slot != nullptr) *slot = { bid, kMinHold48k, true, false };
+                    break;
+                }
+                bool deferred = false;
                 for (auto& tb : timedButtons_) {
-                    if (!tb.active) {
-                        tb = { bid, cmd.arg2, true };
+                    if (tb.active && tb.id == bid && tb.remaining48k > 0) {
+                        tb.releaseWhenDone = true;
+                        deferred = true;
                         break;
                     }
                 }
+                if (!deferred) board_.setButton(bid, false);
+                break;
+            }
+            case CmdType::ButtonTap: {
+                const auto bid = static_cast<qs61::ButtonId>(cmd.arg1);
+                board_.setButton(bid, true);
+                TimedButton* slot = nullptr;
+                for (auto& tb : timedButtons_) {
+                    if (tb.active && tb.id == bid) { slot = &tb; break; }
+                    if (slot == nullptr && !tb.active) slot = &tb;
+                }
+                if (slot != nullptr) *slot = { bid, cmd.arg2, true, true };
                 break;
             }
             case CmdType::KeyState:
@@ -1527,7 +1548,7 @@ void AlesisQs61Processor::pumpScheduledEventsLocked(int numNativeFrames) {
         if (!tb.active) continue;
         tb.remaining48k -= numNativeFrames;
         if (tb.remaining48k <= 0) {
-            board_.setButton(tb.id, false);
+            if (tb.releaseWhenDone) board_.setButton(tb.id, false);
             tb.active = false;
         }
     }
