@@ -595,6 +595,17 @@ int runStuckNoteVerification(const juce::File& rom) {
         check(held > 0.01f && tail < kSilencePeak, "Note-offs in a zero-sample block release the chord", held, tail);
     }
 
+    // A host sends no MIDI to an inactive plugin, so a note-off sent while it was deactivated is lost.
+    {
+        auto proc = makeOrganProcessor(rom);
+        const float held = renderPeak(*proc, chordEvents(true, 0), 0.5);
+        proc->releaseResources();
+        proc->prepareToPlay(48000.0, kStuckNoteMaxBlock);
+        renderPeak(*proc, {}, 2.5);
+        const float tail = renderPeak(*proc, {}, 0.5);
+        check(held > 0.01f && tail < kSilencePeak, "Notes held across deactivate and prepareToPlay release", held, tail);
+    }
+
     std::printf("QS61 Stuck Note Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
 }

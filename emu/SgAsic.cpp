@@ -337,6 +337,8 @@ void AlesisSgAsic::reset() {
     declickAuxL_ = DeclickRamp{};
     declickAuxR_ = DeclickRamp{};
     declickFx_.fill(DeclickRamp{});
+    masterGainCur_ = -1.0f;
+    masterGainLeft_ = 0;
     for (int i = 0; i < 64; ++i) {
         voices[static_cast<size_t>(i)] = SgVoiceState{};
         voices[static_cast<size_t>(i)].index = i;
@@ -809,15 +811,29 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         fxSendBus[2], fxSendBus[2],
         fxSendBus[3], fxSendBus[3],
         fxL, fxR, wetL, wetR);
-    outL = fxL * masterVol;
-    outR = fxR * masterVol;
-    dryOutL = dryL * masterVol;
-    dryOutR = dryR * masterVol;
-    wetOutL = wetL * masterVol;
-    wetOutR = wetR * masterVol;
+    // Smooth masterVol over 5 ms (240 samples at 48 kHz) to eliminate block-rate zipper steps.
+    constexpr int kMasterRampLen = 240;
+    if (masterGainCur_ < 0.0f) {
+        masterGainCur_ = masterGainTarget_ = masterVol;
+        masterGainLeft_ = 0;
+    } else if (std::fabs(masterVol - masterGainTarget_) > 0.0f) {
+        masterGainTarget_ = masterVol;
+        masterGainStep_ = (masterGainTarget_ - masterGainCur_) / static_cast<float>(kMasterRampLen);
+        masterGainLeft_ = kMasterRampLen;
+    }
+    if (masterGainLeft_ > 0)
+        masterGainCur_ = (--masterGainLeft_ > 0) ? (masterGainCur_ + masterGainStep_) : masterGainTarget_;
+    const float mg = masterGainCur_;
+
+    outL = fxL * mg;
+    outR = fxR * mg;
+    dryOutL = dryL * mg;
+    dryOutR = dryR * mg;
+    wetOutL = wetL * mg;
+    wetOutR = wetR * mg;
     if (splitAux) {
-        *auxOutL = auxL * masterVol;
-        *auxOutR = auxR * masterVol;
+        *auxOutL = auxL * mg;
+        *auxOutR = auxR * mg;
     }
 
     peakL = std::max(peakL * 0.9992f, std::fabs(outL));

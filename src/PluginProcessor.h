@@ -439,6 +439,7 @@ private:
     std::unique_ptr<suite::SpscRing<uint8_t, kPendingMidiFifoCap>> pendingMidiFifo_;
     std::unique_ptr<suite::MidiOutFramer<kPendingMidiFifoCap>> pendingMidiInFramer_;
     std::atomic<bool> clearPendingMidi_{ false };
+    std::atomic<bool> pendingMidiOverflow_{ false };
     mutable suite::TripleBuffer<UiSnapshotPod> snapPodBuf_;
 
     std::array<bool, 61> uiKeys_{};
