@@ -1284,6 +1284,8 @@ void AlesisQs61Processor::prepareToPlay(double sampleRate, int samplesPerBlock) 
                                    std::memory_order_release);
     }
     setLatencySamples(latency);
+    // Hosts send no MIDI while the plugin is inactive, so release notes held from before.
+    allNotesOff();
 }
 
 void AlesisQs61Processor::updateLatencyOnMessageThread() {
@@ -1490,10 +1492,16 @@ void AlesisQs61Processor::queuePendingMidi(const juce::MidiBuffer& midiMessages)
         if (!raw || sz <= 0) continue;
         const size_t len = static_cast<size_t>(sz);
         const size_t used = pendingMidiFifo_->sizeApprox();
-        if (used >= kUsable) return;
+        if (used >= kUsable) {
+            pendingMidiOverflow_.store(true, std::memory_order_release);
+            return;
+        }
         const size_t freeBytes = kUsable - used;
         const size_t needed = (len > 3u) ? (len + kReserveForShort) : len;
-        if (needed > freeBytes) continue;
+        if (needed > freeBytes) {
+            pendingMidiOverflow_.store(true, std::memory_order_release);
+            continue;
+        }
         for (size_t i = 0; i < len; ++i) {
             pendingMidiFifo_->push(raw[i]);
         }
@@ -2224,6 +2232,9 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     board_.setClockScale(static_cast<double>(rt.dspClockPercent));
     drainUiCommandsLocked(rt);
     syncChangedApvtsRtLocked();
+    if (pendingMidiOverflow_.exchange(false, std::memory_order_acq_rel)) {
+        allNotesOff();
+    }
     drainPendingMidiLocked(rt);
     const double clocksPerSample = pumpHostClockStartStopLocked();
 

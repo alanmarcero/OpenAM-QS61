@@ -118,6 +118,10 @@ private:
     DeclickRamp declickAuxL_{};
     DeclickRamp declickAuxR_{};
     std::array<DeclickRamp, 4> declickFx_{};
+    float masterGainCur_ = -1.0f;
+    float masterGainTarget_ = 1.0f;
+    float masterGainStep_ = 0.0f;
+    int masterGainLeft_ = 0;
 };
 
 } // namespace qs61
