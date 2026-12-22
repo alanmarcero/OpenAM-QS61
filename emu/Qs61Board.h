@@ -112,7 +112,6 @@ public:
                              float* dryL, float* dryR,
                              float* wetL, float* wetR, int numFrames,
                              float* auxL = nullptr, float* auxR = nullptr);
-    void renderAudioInterleaved48k(float* outStereo, int numFrames);
 
     void setTurboMidi(bool enabled) noexcept { periph.sci0.turboMidi = enabled; }
     void setClockScale(double pct) noexcept {
@@ -150,6 +149,9 @@ private:
     double cycleRemainder_ = 0.0;
     double fxFrameCycleBudget_ = 0.0;
     double clockScale_ = 1.0;
+    float dacGain_ = 1.0f;
+    std::array<float, 8> outputPrev_{};
+    std::array<float, 8> outputDc_{};
     uint64_t lastLcdHintWriteCount_ = UINT64_MAX;
 };
 

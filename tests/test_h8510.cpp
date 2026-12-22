@@ -5,6 +5,7 @@
 #include "emu/Qs61Board.h"
 #include "emu/Qs61WaveMap.h"
 #include "emu/SoundFontBank.h"
+#include "emu/WaveRecipes.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 namespace {
@@ -438,7 +440,7 @@ void testSgAndFxNoRomRegressions() {
             sg.renderSample(fx, 1.0f, l, r);
             minPos = std::min(minPos, sg.voices[0].pos);
         }
-        EXPECT_TRUE(std::fabs(minPos - 4.0) < 1e-6 && sg.voices[0].hasLooped);
+        EXPECT_TRUE(std::fabs(minPos - 4.0) < 1e-6);
     }
 
     // A11: Closed filter 0xFFFE, silent voice pos advance, and one-shot <= 8
@@ -465,7 +467,21 @@ void testSgAndFxNoRomRegressions() {
         EXPECT_TRUE(sg.voices[0].isOneShot);
     }
 
-    // A4/A6/A8/A16: partial microcode write, 0xFFB8..BA, balanced L-only reverb, linear dry, 0xFFBB readback
+    // Firmware 0x43CF compensates the pan, so the send is equally loud at hard pan and center
+    {
+        qs61::AlesisSgAsic sgHard(srom), sgCenter(srom);
+        qs61::AlesisFxAsic fxHard, fxCenter;
+        startConstVoice(sgHard, 0x02u, 230u);
+        startConstVoice(sgCenter, 0x32u, 255u);
+        float l = 0, r = 0;
+        sgHard.renderSample(fxHard, 1.0f, l, r);
+        sgCenter.renderSample(fxCenter, 1.0f, l, r);
+        const double hard = 255.0 * fxHard.busLevels[0];
+        const double center = 181.0 * fxCenter.busLevels[0];
+        EXPECT_TRUE(center > 0.0 && std::fabs(20.0 * std::log10(hard / center)) < 0.1);
+    }
+
+    // A4/A16: partial microcode write and FX clip icon
     {
         qs61::AlesisFxAsic fx;
         fx.write8(0x02, 0x12u); fx.write8(0x03, 0x34u); fx.write8(0x00, 0x56u); fx.write8(0x01, 0x78u);
@@ -474,45 +490,6 @@ void testSgAndFxNoRomRegressions() {
         fx.write8(0x04, 0x06u);
         fx.write8(0x03, 0x9Eu); fx.write8(0x04, 0x05u);
         EXPECT_EQ(fx.microcode[5], 0x129E5678u);
-
-        fx.write8(0x0B, 0x6Du);
-        EXPECT_EQ(fx.read8(0x0B) & 0x06u, 0u);
-        fx.fxWetScale = 0.0f;
-        float oL = 0, oR = 0, wL = 0, wR = 0;
-        fx.processSampleSplit(1.25f, -0.4f, 0.8f, 0.8f, 0, 0, 0, 0, 0, 0, oL, oR, wL, wR);
-        EXPECT_TRUE(wL == 0.0f && wR == 0.0f && std::fabs(oL - 1.25f) < 1e-6f && std::fabs(oR + 0.4f) < 1e-6f);
-        EXPECT_EQ(fx.read8(0x0B) & 0x04u, 0x04u); // clip latched once
-        EXPECT_EQ(fx.read8(0x0B) & 0x04u, 0x00u); // cleared on read
-
-        qs61::AlesisFxAsic rev;
-        rev.chorusMix = 0.0f; rev.delayMix = 0.0f; rev.reverbMix = 0.5f; rev.reverbDecay = 0.85f;
-        double eL = 0.0, eR = 0.0;
-        for (int i = 0; i < 43200; ++i) {
-            const float imp = (i == 0) ? 1.0f : 0.0f;
-            rev.processSample(0, 0, 0, 0, 0, 0, imp, 0.0f, 0, 0, oL, oR);
-            if (i >= 9600) { eL += double(oL) * oL; eR += double(oR) * oR; }
-        }
-        EXPECT_TRUE(eL > 1e-8 && eR > 1e-8 && std::fabs(10.0 * std::log10(eL / eR)) < 2.0);
-
-        auto chorusSig = [](uint16_t rate, uint16_t depth) {
-            qs61::AlesisFxAsic c;
-            c.chorusMix = 1.0f; c.delayMix = 0.0f; c.reverbMix = 0.0f;
-            c.write8(0x08, 0xF0u); c.write8(0x09, static_cast<uint8_t>(depth & 0xFFu)); c.write8(0x0A, static_cast<uint8_t>(depth >> 8));
-            c.write8(0x08, 0xF2u); c.write8(0x09, static_cast<uint8_t>(rate & 0xFFu));  c.write8(0x0A, static_cast<uint8_t>(rate >> 8));
-            std::vector<float> out(4000, 0.0f);
-            for (int i = 0; i < 4000; ++i) {
-                const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
-                float l = 0, r = 0;
-                c.processSample(0, 0, s, s, 0, 0, 0, 0, 0, 0, l, r);
-                out[static_cast<size_t>(i)] = l;
-            }
-            return out;
-        };
-        const auto ca = chorusSig(0x0010u, 0x0020u);
-        const auto cb = chorusSig(0x0200u, 0x0400u);
-        double cdiff = 0.0;
-        for (size_t i = 500; i < ca.size(); ++i) cdiff += std::fabs(ca[i] - cb[i]);
-        EXPECT_TRUE(cdiff > 50.0);
 
         std::array<uint8_t, 16> r0{}, r1{};
         r0.fill(0x20u); r1.fill(0x20u); r0[11] = 0x21u;
@@ -728,6 +705,136 @@ std::vector<uint8_t> assembleSf2(const SyntheticSf2Parts& p, const char* bankNam
     return makeRiffList("RIFF", "sfbk", { info, sdta, pdta });
 }
 
+// One microcode step. op is the top byte: opcode, 0x08 = memory write, 0x04 = negate.
+uint32_t fxStep(uint32_t op, uint32_t coeff, uint32_t addr) {
+    return ((op | ((addr >> 16) & 0x03u)) << 24) | (coeff << 16) | ((addr & 0xFFu) << 8) | ((addr >> 8) & 0xFFu);
+}
+
+void loadFxProgram(qs61::AlesisFxAsic& fx, const std::vector<uint32_t>& steps) {
+    for (size_t slot = 0; slot < steps.size(); ++slot) {
+        const uint32_t word = steps[slot];
+        fx.write8(0x00, static_cast<uint8_t>((word >> 8) & 0xFFu));
+        fx.write8(0x01, static_cast<uint8_t>(word & 0xFFu));
+        fx.write8(0x02, static_cast<uint8_t>((word >> 24) & 0xFFu));
+        fx.write8(0x03, static_cast<uint8_t>((word >> 16) & 0xFFu));
+        fx.write8(0x04, static_cast<uint8_t>(slot));
+    }
+}
+
+std::array<float, 2> runFx(qs61::AlesisFxAsic& fx, const std::array<float, 4>& sends) {
+    float outL = 0.0f, outR = 0.0f, wetL = 0.0f, wetR = 0.0f;
+    fx.processSampleSplit(0.0f, 0.0f, sends, outL, outR, wetL, wetR);
+    return {{ outL, outR }};
+}
+
+void testFxMicrocode() {
+    constexpr uint32_t kSend1 = 4u;
+    constexpr uint32_t kSend2 = 5u;
+    constexpr uint32_t kSend3 = 6u;
+    constexpr uint32_t kDacL = 0u;
+    constexpr uint32_t kDacR = 1u;
+    constexpr uint32_t kLine = 0x1000u;
+
+    // A muted chip passes only the dry audio, limited to full scale
+    {
+        qs61::AlesisFxAsic fx;
+        fx.write8(0x0C, 0x01u);
+        float oL = 0, oR = 0, wL = 0, wR = 0;
+        fx.processSampleSplit(1.25f, -0.4f, {{ 0.8f, 0.8f, 0.8f, 0.8f }}, oL, oR, wL, wR);
+        EXPECT_TRUE(oL == 1.0f && oR == -0.4f && wL == 0.0f && wR == 0.0f);
+    }
+
+    // Non-finite input becomes silence
+    {
+        qs61::AlesisFxAsic fx;
+        loadFxProgram(fx, { fxStep(0xB0u, 0u, 0u), fxStep(0x18u, 0u, kDacL) });
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        float oL = 1.0f, oR = 1.0f, wL = 1.0f, wR = 1.0f;
+        fx.processSampleSplit(nan, nan, {{ nan, nan, nan, nan }}, oL, oR, wL, wR);
+        EXPECT_TRUE(oL == 0.0f && oR == 0.0f && wL == 0.0f && wR == 0.0f);
+    }
+
+    // Saturation sets the clip flag, and a read clears it
+    {
+        qs61::AlesisFxAsic fx;
+        loadFxProgram(fx, { fxStep(0xB0u, 0xFFu, kSend1), fxStep(0x18u, 0u, kDacL) });
+        EXPECT_TRUE(std::fabs(runFx(fx, {{ 0.25f }})[0] - 0.25f * (1.0f + 255.0f / 256.0f)) < 1e-6f);
+        EXPECT_EQ(fx.read8(0x0B) & 0x04u, 0x00u);
+        EXPECT_TRUE(runFx(fx, {{ 0.8f }})[0] == 1.0f);
+        EXPECT_EQ(fx.read8(0x0B) & 0x04u, 0x04u);
+        EXPECT_EQ(fx.read8(0x0B) & 0x04u, 0x00u);
+    }
+
+    // T and S hold the operand of the step that loads them, and the negate bit flips the coefficient
+    {
+        qs61::AlesisFxAsic fx;
+        loadFxProgram(fx, {
+            fxStep(0x80u, 0x80u, kSend1), fxStep(0x34u, 0x40u, kSend2), fxStep(0x18u, 0u, kDacL),
+            fxStep(0x70u, 0u, kSend2), fxStep(0x40u, 0x80u, kSend3), fxStep(0x18u, 0u, kDacR) });
+        const auto out = runFx(fx, {{ 0.5f, 0.25f, 0.125f, 0.0f }});
+        EXPECT_TRUE(std::fabs(out[0] - (0.5f - 0.25f * 0.25f)) < 1e-6f);
+        EXPECT_TRUE(std::fabs(out[1] - (0.25f + 0.5f * 0.125f)) < 1e-6f);
+    }
+
+    // A word written at A is at A + 600 after 600 samples. A clear keeps only the bias word.
+    {
+        qs61::AlesisFxAsic fx;
+        loadFxProgram(fx, {
+            fxStep(0xB0u, 0u, kSend1), fxStep(0x08u, 0u, kLine), fxStep(0xB0u, 0u, kLine + 600u), fxStep(0x18u, 0u, kDacL) });
+        std::vector<float> out;
+        for (int i = 0; i < 1300; ++i) out.push_back(runFx(fx, {{ i == 0 ? 0.5f : 0.0f }})[0]);
+        EXPECT_TRUE(out[600] == 0.5f && std::count(out.begin(), out.end(), 0.0f) == 1299);
+
+        runFx(fx, {{ 0.5f }});
+        fx.clearAudioState();
+        out.clear();
+        for (int i = 0; i < 1300; ++i) out.push_back(runFx(fx, {})[0]);
+        EXPECT_TRUE(std::count(out.begin(), out.end(), 0.0f) == 1300);
+
+        qs61::AlesisFxAsic biased;
+        loadFxProgram(biased, {
+            fxStep(0x00u, 0u, 0x7Fu), fxStep(0xB0u, 0u, 0x80u), fxStep(0x18u, 0u, 0x7Fu), fxStep(0x18u, 0u, kDacL) });
+        biased.write8(0x0D, 0xFFu); biased.write8(0x0E, 0x7Fu); biased.write8(0x0C, 0x40u); biased.write8(0x0C, 0x41u);
+        runFx(biased, {});
+        biased.clearAudioState();
+        EXPECT_TRUE(runFx(biased, {})[0] > 0.999f);
+    }
+
+    // Delay memory rounds toward minus infinity, so a one-pole loop settles below its target
+    {
+        const std::vector<uint32_t> onePole = {
+            fxStep(0x00u, 0x40u, kSend1), fxStep(0x10u, 0xC0u, kLine + 1u), fxStep(0x18u, 0u, kLine), fxStep(0x18u, 0u, kDacL) };
+        qs61::AlesisFxAsic up, down;
+        loadFxProgram(up, onePole);
+        loadFxProgram(down, onePole);
+        float upOut = 0.0f, downOut = 0.0f;
+        for (int i = 0; i < 400; ++i) {
+            upOut = runFx(up, {{ 0.3f }})[0];
+            downOut = runFx(down, {{ -0.3f }})[0];
+        }
+        EXPECT_TRUE(upOut < 0.3f && upOut > 0.299f && downOut < -0.3f && downOut > -0.301f);
+    }
+
+    // An LFO sweeps a delay tap by +/-A/8 samples, and a triangle of rate F repeats every 2^21/F samples
+    {
+        constexpr int kTap = 300;
+        qs61::AlesisFxAsic fx;
+        loadFxProgram(fx, {
+            fxStep(0xB0u, 0u, kSend1), fxStep(0x08u, 0u, kLine), fxStep(0xF0u, 0x28u, kLine + kTap),
+            fxStep(0xF0u, 0x80u, kLine + kTap + 1u), fxStep(0x18u, 0u, kDacL) });
+        fx.write8(0x08, 0xF2u); fx.write8(0x09, 0x00u); fx.write8(0x0A, 0x10u); // F = 4096: 512 samples
+        fx.write8(0x08, 0xF0u); fx.write8(0x09, 0x20u); fx.write8(0x0A, 0x03u); // A = 800: 100 samples
+        std::vector<double> sweep;
+        for (int i = 0; i < 2000; ++i) {
+            const double ramp = runFx(fx, {{ static_cast<float>(i) / 2048.0f - 0.5f }})[0] * 256.0 / 255.0;
+            sweep.push_back(i - kTap - (ramp + 0.5) * 2048.0);
+        }
+        const auto range = std::minmax_element(sweep.begin() + 500, sweep.end());
+        EXPECT_TRUE(std::fabs(*range.first + 100.0) < 2.0 && std::fabs(*range.second - 100.0) < 2.0);
+        EXPECT_TRUE(std::fabs(sweep[900] - sweep[1412]) < 2.0 && std::fabs(sweep[900] - sweep[1156]) > 10.0);
+    }
+}
+
 void testSoundFontBankParsingAndBounds() {
     const auto validParts = makeValidSyntheticSf2Parts();
     const auto valid = assembleSf2(validParts);
@@ -760,6 +867,7 @@ void testSoundFontBankParsingAndBounds() {
         EXPECT_EQ(z.loopStart, 8u);
         EXPECT_EQ(z.loopEnd, 56u);
         EXPECT_EQ(z.sampleModes, 1u);
+        EXPECT_TRUE(z.peak == 0.5f && std::fabs(z.gain * z.peak - qs61::kNormalizedPeak) < 1e-6f);
     }
     const auto leftZones = bank.selectZones(0u, 6u, false);
     const auto rightZones = bank.selectZones(0u, 6u, true);
@@ -892,6 +1000,81 @@ void testQs61WaveMapCatalog() {
     EXPECT_EQ(qs61::lookupQs61Wave(0, 51).gmProgram, 81u);
 }
 
+void testWaveRecipesStacksAndShapes() {
+    const auto* missingLayer = std::find_if(
+        std::begin(qs61::detail::kWaveStacks), std::end(qs61::detail::kWaveStacks), [](const qs61::detail::WaveStack& stack) {
+            return std::any_of(stack.layers.begin(), stack.layers.end(), [](const char* layer) {
+                return layer != nullptr && qs61::detail::findWaveByName(layer) == nullptr;
+            });
+        });
+    EXPECT_TRUE(missingLayer == std::end(qs61::detail::kWaveStacks));
+    const bool isEveryStackUniform = std::all_of(
+        std::begin(qs61::detail::kWaveStacks), std::end(qs61::detail::kWaveStacks), [](const qs61::detail::WaveStack& stack) {
+            const bool isComputed = qs61::findWaveRecipe(stack.layers[0]) != nullptr;
+            return std::all_of(stack.layers.begin(), stack.layers.end(), [&](const char* layer) {
+                return layer == nullptr || (qs61::findWaveRecipe(layer) != nullptr) == isComputed;
+            });
+        });
+    EXPECT_TRUE(isEveryStackUniform);
+    const auto marimbas = qs61::resolveQs61Layers(*qs61::detail::findWaveByName("MarimbaVel"));
+    EXPECT_EQ(marimbas.size(), size_t(2));
+    EXPECT_TRUE(std::strcmp(marimbas[0].name, "Marimba Sf") == 0 && std::strcmp(marimbas[1].name, "Marimba Hd") == 0);
+
+    const auto footage16 = qs61::recipePartials(*qs61::findWaveRecipe("16'Drawbar"), 16.0);
+    EXPECT_EQ(footage16.size(), size_t(1));
+    EXPECT_TRUE(footage16[0].ratio == 0.5);
+    EXPECT_TRUE(qs61::findWaveRecipe("GrndPianoL") == nullptr);
+
+    // A synthetic EPROM directory with one wave, Pure Sine, which a SoundFont must not replace
+    std::vector<uint8_t> eprom(0x10900u, 0u);
+    eprom[0x10744u + 9u] = 1u;
+    eprom[0x10784u + 9u * 4u + 3u] = 0x0Au;
+    auto ocarina = makeValidSyntheticSf2Parts();
+    ocarina.phdr[20] = 79u;
+    const auto sf2 = assembleSf2(ocarina);
+    qs61::Qs61SoundRom rom;
+    EXPECT_TRUE(rom.loadSoundFontMemory(sf2.data(), sf2.size()));
+    rom.buildVirtualDirectoryFromEprom(eprom.data(), eprom.size());
+    EXPECT_EQ(rom.virtualWaveCount, 1);
+    const auto* sine = rom.resolveVirtualWave(0x040000u, 0x040800u, 0x041000u, false);
+    EXPECT_TRUE(sine != nullptr && sine->hasPlaybackOverride && !sine->samples.empty());
+    if (sine == nullptr || sine->samples.empty()) return;
+    const double sineEnergy = std::accumulate(sine->samples.begin(), sine->samples.end(), 0.0,
+        [](double sum, int16_t v) { return sum + static_cast<double>(v) * v; });
+    const double crest = *std::max_element(sine->samples.begin(), sine->samples.end())
+                       / std::sqrt(sineEnergy / static_cast<double>(sine->samples.size()));
+    EXPECT_TRUE(std::fabs(crest - std::sqrt(2.0)) < 0.01);
+
+    // A plucked sample keeps its attack, then holds a level loop of whole periods
+    std::vector<int16_t> pluck(44100u);
+    for (size_t i = 0u; i < pluck.size(); ++i) {
+        const double t = static_cast<double>(i) / 44100.0;
+        pluck[i] = static_cast<int16_t>(16000.0 * std::exp(-t / 0.2) * std::sin(6.283185307179586 * 440.0 * t));
+    }
+    qs61::Sf2Zone zone{};
+    zone.end = 44100u;
+    zone.peak = 0.5f;
+    const auto guitar = qs61::reshapeSf2Zone(pluck.data(), zone, qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName("NylonGuitr")));
+    EXPECT_TRUE(guitar.loopStart > 441 && guitar.loopStart <= 13230 && guitar.loopLen > 1000);
+    EXPECT_EQ(guitar.samples.size(), static_cast<size_t>(guitar.loopStart + guitar.loopLen));
+    const double loopCycles = guitar.loopLen * 440.0 / 44100.0;
+    EXPECT_TRUE(std::fabs(loopCycles - std::round(loopCycles)) < 0.01);
+    const auto loopBegin = guitar.samples.begin() + guitar.loopStart;
+    const double firstPeak = *std::max_element(loopBegin, loopBegin + 200);
+    const auto loopMiddle = loopBegin + guitar.loopLen / 2;
+    const double middlePeak = *std::max_element(loopMiddle - 200, loopMiddle);
+    EXPECT_TRUE(std::fabs(middlePeak / firstPeak - 1.0) < 0.03);
+
+    const auto clavLoop = qs61::reshapeSf2Zone(pluck.data(), zone, qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName("ClavntWave")));
+    EXPECT_EQ(clavLoop.loopStart, 0);
+    EXPECT_EQ(clavLoop.samples.size(), static_cast<size_t>(clavLoop.loopLen));
+    EXPECT_TRUE(*std::max_element(clavLoop.samples.begin(), clavLoop.samples.end()) > 16000);
+
+    const auto toneOf = [](const char* name) { return qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName(name)).toneHz; };
+    EXPECT_TRUE(toneOf("BriteRoads") == 0.0f && toneOf("Soft Roads") < toneOf("Dark Roads"));
+    EXPECT_TRUE(!qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName("StringEnsm")).isReshaped);
+}
+
 void testQCardSlotIsolationAndPriority() {
     qs61::Qs61Board board;
     const auto sf2Buf = assembleSf2(makeValidSyntheticSf2Parts());
@@ -986,46 +1169,6 @@ void testBoardClockAndFxSafetyRegressions() {
     EXPECT_TRUE(std::fabs(board.panel.masterVolume - 1.20f) < 1e-4f);
     EXPECT_TRUE(std::fabs(board.fxAsic.fxWetScale - 1.40f) < 1e-4f);
 
-    // FxAsic rejects NaN/Inf inputs cleanly and decodes cfg1 (2 REVRBS) from microcode rather than a stub
-    const float nanVal = std::numeric_limits<float>::quiet_NaN();
-    float oL = 0.0f, oR = 0.0f, wL = 0.0f, wR = 0.0f;
-    board.fxAsic.processSampleSplit(nanVal, nanVal, nanVal, nanVal, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, oL, oR, wL, wR);
-    EXPECT_TRUE(std::isfinite(oL) && std::isfinite(oR) && std::isfinite(wL) && std::isfinite(wR));
-    EXPECT_EQ(board.fxAsic.read8(0x04), 0u);
-    EXPECT_EQ(board.fxAsic.read8(0x05), 0u);
-
-    board.fxAsic.reverbMix = 0.0f;
-    board.fxAsic.reverbDecay = 0.1f;
-    auto writeMc = [&](uint8_t slot, uint32_t word) {
-        board.fxAsic.write8(0x00, static_cast<uint8_t>((word >> 8) & 0xFFu));
-        board.fxAsic.write8(0x01, static_cast<uint8_t>(word & 0xFFu));
-        board.fxAsic.write8(0x02, static_cast<uint8_t>((word >> 24) & 0xFFu));
-        board.fxAsic.write8(0x03, static_cast<uint8_t>((word >> 16) & 0xFFu));
-        board.fxAsic.write8(0x04, slot);
-    };
-    writeMc(0x00u, 0xD0000400u);
-    writeMc(0x01u, 0x10000005u);
-    writeMc(0x7Cu, 0x00FF0200u);
-    writeMc(0x7Eu, 0x00FF0300u);
-    writeMc(0x7Fu, 0x08000300u);
-    EXPECT_EQ(board.fxAsic.configMode, 1u);
-    // Header-only cfg1 without reverb templates must not invent hardcoded values.
-    EXPECT_TRUE(board.fxAsic.reverbMix == 0.0f && std::fabs(board.fxAsic.reverbDecay - 0.1f) < 1e-6f);
-    // Populate cfg1 Plate A @ 0x0D (38 slots, extra=6), Plate B @ 0x38 (38 slots), mixA @ 0x61, mixB @ 0x67.
-    writeMc(0x0Du + 0x04u, 0x95002D22u);
-    writeMc(0x0Du + 0x06u, 0xD9006E21u);
-    writeMc(0x0Du + 0x08u, 0x95805FD1u);
-    writeMc(0x0Du + 0x0Bu, 0x11C07321u);
-    writeMc(0x38u + 0x04u, 0x96003D99u);
-    writeMc(0x38u + 0x06u, 0xDA007E98u);
-    writeMc(0x38u + 0x08u, 0x97306F48u);
-    writeMc(0x38u + 0x0Bu, 0x12808398u);
-    writeMc(0x61u, 0x1160EFC2u);
-    writeMc(0x67u, 0x1320FF39u);
-    writeMc(0x7Fu, 0x08000300u);
-    EXPECT_EQ(board.fxAsic.configMode, 1u);
-    EXPECT_TRUE(board.fxAsic.reverbMix > 0.6f && board.fxAsic.reverbDecay > 0.7f);
-
     // SG ASIC Card A fallback effEnd must not spill across 0xC00000 into Card B
     std::vector<uint8_t> cardB(64u, 0x7Fu);
     EXPECT_TRUE(board.loadQCard(1, cardB.data(), cardB.size(), false));
@@ -1083,31 +1226,6 @@ void testRemainingMinorGapFixes() {
         const double posBefore = v.pos;
         sg.stepSilentFrame();
         EXPECT_TRUE(v.pos > posBefore);
-    }
-
-    // A4: deferred syncFromMicrocode skips intermediate slots and flushes on tickAudioFrame / slot 0x7F
-    {
-        qs61::AlesisFxAsic fx;
-        auto writeMc = [&](uint8_t slot, uint32_t word) {
-            fx.write8(0x00, static_cast<uint8_t>((word >> 8) & 0xFFu));
-            fx.write8(0x01, static_cast<uint8_t>(word & 0xFFu));
-            fx.write8(0x02, static_cast<uint8_t>((word >> 24) & 0xFFu));
-            fx.write8(0x03, static_cast<uint8_t>((word >> 16) & 0xFFu));
-            fx.write8(0x04, slot);
-        };
-        // Write slot 0x7F first (incomplete signature), then intermediate slots:
-        // sync must defer until tickAudioFrame(), then writing 0x7F flushes immediately.
-        writeMc(0x7Fu, 0x08000300u);
-        writeMc(0x00u, 0xD0000400u);
-        writeMc(0x01u, 0x10000005u);
-        writeMc(0x7Cu, 0x00000200u);
-        EXPECT_EQ(fx.configMode, 0u);
-        fx.tickAudioFrame();
-        EXPECT_EQ(fx.configMode, 1u);
-        writeMc(0x7Au, 0x1000E800u); // cfg 4 marker on intermediate slot
-        EXPECT_EQ(fx.configMode, 1u);
-        writeMc(0x7Fu, 0x08000300u); // slot 0x7F flushes immediately
-        EXPECT_EQ(fx.configMode, 4u);
     }
 
     // A17: H8/500 read-1-before-write-0 on FRT, Timer8, ADC, SCI status flags
@@ -1266,15 +1384,17 @@ int main() {
     testCpuCornerCases();
     testPeriphAndPanelCornerCases();
     testSgAndFxNoRomRegressions();
+    testFxMicrocode();
     testSoundFontBankParsingAndBounds();
     testQs61WaveMapCatalog();
+    testWaveRecipesStacksAndShapes();
     testQCardSlotIsolationAndPriority();
     testBoardClockAndFxSafetyRegressions();
     testRemainingMinorGapFixes();
     testFrtTempAndCclraTiming();
 
     if (gFailures == 0) {
-        std::printf("test_h8510: ALL 14 TESTS PASSED\n");
+        std::printf("test_h8510: ALL 16 TESTS PASSED\n");
         return 0;
     }
     std::printf("test_h8510: %d FAILURES\n", gFailures);

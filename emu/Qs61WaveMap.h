@@ -1,7 +1,12 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <vector>
 
 namespace qs61 {
 
@@ -32,8 +37,7 @@ struct Qs61WaveSpec {
     bool isStereoRight;    // true for *R stereo pair waves (e.g. GrndPianoR)
     bool isOneShot;        // true for unlooped percussion/one-shots
     bool isMultiKeyKit;    // true for multi-key drum/percussion kits (g=13 kits)
-    int8_t coarseTranspose;// semitones offset (usually 0)
-    int8_t gainDb;         // slight normalization trim in dB (0 default)
+    float pitchOffset;     // semitones above the root key, derived from how the presets transpose the wave
     uint8_t timbreHint;    // mirrors existing WaveTimbre enum index (see above)
 };
 
@@ -141,8 +145,9 @@ inline constexpr Qs61WaveSpec mel(const char* name,
                                   uint8_t program,
                                   uint8_t timbre,
                                   bool stereoRight = false,
-                                  bool oneShot = false) noexcept {
-    return { name, kBankMelodic, program, kNoDrumNote, stereoRight, oneShot, false, 0, 0, timbre };
+                                  bool oneShot = false,
+                                  float pitchOffset = 0.0f) noexcept {
+    return { name, kBankMelodic, program, kNoDrumNote, stereoRight, oneShot, false, pitchOffset, timbre };
 }
 
 inline constexpr Qs61WaveSpec drm(const char* name,
@@ -150,11 +155,11 @@ inline constexpr Qs61WaveSpec drm(const char* name,
                                   int8_t drumNote,
                                   uint8_t timbre,
                                   bool oneShot = true) noexcept {
-    return { name, kBankDrum, kitProgram, drumNote, false, oneShot, false, 0, 0, timbre };
+    return { name, kBankDrum, kitProgram, drumNote, false, oneShot, false, 0.0f, timbre };
 }
 
 inline constexpr Qs61WaveSpec kit(const char* name, uint8_t kitProgram) noexcept {
-    return { name, kBankDrum, kitProgram, kNoDrumNote, false, true, true, 0, 0, kDrumKick };
+    return { name, kBankDrum, kitProgram, kNoDrumNote, false, true, true, 0.0f, kDrumKick };
 }
 
 template <typename T, size_t N>
@@ -222,20 +227,20 @@ static_assert(arraySize(kGroup00Piano) == 50u, "Group 0 count must match EPROM 0
 
 // Group 1: Chrmtc (21 waves)
 inline constexpr Qs61WaveSpec kGroup01Chrmtc[] = {
-    mel("Clavinet",   7u,   kClavinet), // 1
-    mel("VelAtkClav", 7u,   kClavinet), // 2
-    mel("ClavntWave", 7u,   kClavinet), // 3
+    mel("Clavinet",   7u,   kClavinet, false, false, -12.0f), // 1
+    mel("VelAtkClav", 7u,   kClavinet, false, false, -12.0f), // 2
+    mel("ClavntWave", 7u,   kClavinet, false, false, -12.0f), // 3
     mel("Harpsicord", 6u,   kHarpsichord), // 4
     mel("VAtkHarpsi", 6u,   kHarpsichord), // 5
     mel("HarpsiWave", 6u,   kHarpsichord), // 6
-    mel("Glock",      9u,   kGlockenspiel), // 7
-    mel("Xylophone",  13u,  kXylophone), // 8
+    mel("Glock",      9u,   kGlockenspiel, false, false, 12.0f), // 7
+    mel("Xylophone",  13u,  kXylophone, false, false, 12.0f), // 8
     mel("Marimba Hd", 12u,  kMarimba), // 9
     mel("Marimba Sf", 12u,  kMarimba), // 10
     mel("MarimbaVel", 12u,  kMarimba), // 11
     mel("Vibraphone", 11u,  kVibes), // 12
     mel("VibesWave",  11u,  kVibes), // 13: EPROM override
-    mel("Ice Block",  112u, kGlockenspiel), // 14
+    mel("Ice Block",  112u, kGlockenspiel, false, false, 10.5f), // 14
     mel("Brake Drum", 113u, kTubularBell), // 15
     mel("TubulrWave", 14u,  kTubularBell), // 16
     mel("TubWv/Null", 14u,  kTubularBell), // 17
@@ -300,50 +305,50 @@ inline constexpr Qs61WaveSpec kGroup03Guitar[] = {
     mel("Fuzz Wave",  30u,  kDistGuitar), // 20
     mel("ClsHarmncs", 31u,  kNylonGuitar), // 21
     mel("ElecHarmnc", 31u,  kCleanGuitar), // 22
-    mel("Pwr Harm 1", 31u,  kDistGuitar), // 23
-    mel("Pwr Harm 2", 31u,  kDistGuitar), // 24
-    mel("Pwr Harm 3", 31u,  kDistGuitar), // 25
-    mel("PwrHrmVel1", 31u,  kDistGuitar), // 26
-    mel("PwrHrmVel2", 31u,  kDistGuitar), // 27
-    mel("PwrHrmVel3", 31u,  kDistGuitar), // 28
+    mel("Pwr Harm 1", 31u,  kDistGuitar, false, false, 12.0f), // 23
+    mel("Pwr Harm 2", 31u,  kDistGuitar, false, false, 12.0f), // 24
+    mel("Pwr Harm 3", 31u,  kDistGuitar, false, false, 12.0f), // 25
+    mel("PwrHrmVel1", 31u,  kDistGuitar, false, false, 12.0f), // 26
+    mel("PwrHrmVel2", 31u,  kDistGuitar, false, false, 12.0f), // 27
+    mel("PwrHrmVel3", 31u,  kDistGuitar, false, false, 12.0f), // 28
 };
 static_assert(arraySize(kGroup03Guitar) == 28u, "Group 3 count must match EPROM 0x010744");
 
 // Group 4: Bass (34 waves)
 inline constexpr Qs61WaveSpec kGroup04Bass[] = {
-    mel("StudioBass", 33u,  kFingerBass), // 1
-    mel("Studio&Hrm", 33u,  kFingerBass), // 2
-    mel("Studio/Hrm", 33u,  kFingerBass), // 3
-    mel("Slp/Studio", 36u,  kSlapBass), // 4
-    mel("Slap Bass",  36u,  kSlapBass), // 5
-    mel("Slap&Harm",  36u,  kSlapBass), // 6
-    mel("Slap/Harm",  36u,  kSlapBass), // 7
-    mel("Slap/Pop",   36u,  kSlapBass), // 8
-    mel("Pop/Slap",   37u,  kSlapBass), // 9
-    mel("Bass Pop",   37u,  kSlapBass), // 10
-    mel("Pop/Harm",   37u,  kSlapBass), // 11
+    mel("StudioBass", 33u,  kFingerBass, false, false, -12.0f), // 1
+    mel("Studio&Hrm", 33u,  kFingerBass, false, false, -12.0f), // 2
+    mel("Studio/Hrm", 33u,  kFingerBass, false, false, -12.0f), // 3
+    mel("Slp/Studio", 36u,  kSlapBass, false, false, -12.0f), // 4
+    mel("Slap Bass",  36u,  kSlapBass, false, false, -12.0f), // 5
+    mel("Slap&Harm",  36u,  kSlapBass, false, false, -12.0f), // 6
+    mel("Slap/Harm",  36u,  kSlapBass, false, false, -12.0f), // 7
+    mel("Slap/Pop",   36u,  kSlapBass, false, false, -12.0f), // 8
+    mel("Pop/Slap",   37u,  kSlapBass, false, false, -12.0f), // 9
+    mel("Bass Pop",   37u,  kSlapBass, false, false, -12.0f), // 10
+    mel("Pop/Harm",   37u,  kSlapBass, false, false, -12.0f), // 11
     mel("Harm/Pop",   37u,  kSlapBass), // 12
-    mel("JazzFingrd", 33u,  kFingerBass), // 13
-    mel("Fingr&Harm", 33u,  kFingerBass), // 14
-    mel("JazzPicked", 34u,  kPickBass), // 15
-    mel("Pickd&Harm", 34u,  kPickBass), // 16
-    mel("Jazz Velo",  33u,  kFingerBass), // 17
-    mel("Muted Bass", 34u,  kPickBass), // 18
-    mel("Stik Bass",  33u,  kFingerBass), // 19
-    mel("Stik&Harm",  33u,  kFingerBass), // 20
-    mel("Stik/Harm",  33u,  kFingerBass), // 21
-    mel("Harm/Stik",  33u,  kFingerBass), // 22
-    mel("Fretless",   35u,  kFretlessBass), // 23
-    mel("Frtls&Harm", 35u,  kFretlessBass), // 24
-    mel("AcousBass1", 32u,  kUprightBass), // 25
-    mel("AcoBs1&Hrm", 32u,  kUprightBass), // 26
-    mel("AcousBass2", 32u,  kUprightBass), // 27
-    mel("AcoBs2&Hrm", 32u,  kUprightBass), // 28
-    mel("VelAcoBass", 32u,  kUprightBass), // 29
-    mel("3-VelBass1", 33u,  kFingerBass), // 30
-    mel("3-VelBass2", 33u,  kFingerBass), // 31
-    mel("3-VelBass3", 33u,  kFingerBass), // 32
-    mel("3-VelBass4", 33u,  kFingerBass), // 33
+    mel("JazzFingrd", 33u,  kFingerBass, false, false, -12.0f), // 13
+    mel("Fingr&Harm", 33u,  kFingerBass, false, false, -12.0f), // 14
+    mel("JazzPicked", 34u,  kPickBass, false, false, -12.0f), // 15
+    mel("Pickd&Harm", 34u,  kPickBass, false, false, -12.0f), // 16
+    mel("Jazz Velo",  33u,  kFingerBass, false, false, -12.0f), // 17
+    mel("Muted Bass", 34u,  kPickBass, false, false, -12.0f), // 18
+    mel("Stik Bass",  33u,  kFingerBass, false, false, -12.0f), // 19
+    mel("Stik&Harm",  33u,  kFingerBass, false, false, -12.0f), // 20
+    mel("Stik/Harm",  33u,  kFingerBass, false, false, -12.0f), // 21
+    mel("Harm/Stik",  33u,  kFingerBass, false, false, -12.0f), // 22
+    mel("Fretless",   35u,  kFretlessBass, false, false, -12.0f), // 23
+    mel("Frtls&Harm", 35u,  kFretlessBass, false, false, -12.0f), // 24
+    mel("AcousBass1", 32u,  kUprightBass, false, false, -12.0f), // 25
+    mel("AcoBs1&Hrm", 32u,  kUprightBass, false, false, -12.0f), // 26
+    mel("AcousBass2", 32u,  kUprightBass, false, false, -12.0f), // 27
+    mel("AcoBs2&Hrm", 32u,  kUprightBass, false, false, -12.0f), // 28
+    mel("VelAcoBass", 32u,  kUprightBass, false, false, -12.0f), // 29
+    mel("3-VelBass1", 33u,  kFingerBass, false, false, -12.0f), // 30
+    mel("3-VelBass2", 33u,  kFingerBass, false, false, -12.0f), // 31
+    mel("3-VelBass3", 33u,  kFingerBass, false, false, -12.0f), // 32
+    mel("3-VelBass4", 33u,  kFingerBass, false, false, -12.0f), // 33
     mel("BassHarmnc", 35u,  kFretlessBass), // 34
 };
 static_assert(arraySize(kGroup04Bass) == 34u, "Group 4 count must match EPROM 0x010744");
@@ -357,9 +362,9 @@ inline constexpr Qs61WaveSpec kGroup05String[] = {
     mel("Solo Viola", 41u,  kStringsSolo), // 5
     mel("Solo Cello", 42u,  kStringsSolo), // 6
     mel("Contrabass", 43u,  kStringsSolo), // 7
-    mel("Pizz Sectn", 45u,  kPizzicato), // 8
-    mel("Pizz Split", 45u,  kPizzicato), // 9
-    mel("Pizz/Strng", 45u,  kPizzicato), // 10
+    mel("Pizz Sectn", 45u,  kPizzicato, false, false, -12.0f), // 8
+    mel("Pizz Split", 45u,  kPizzicato, false, false, -12.0f), // 9
+    mel("Pizz/Strng", 45u,  kPizzicato, false, false, -12.0f), // 10
     mel("Strng/Pizz", 48u,  kStringsEnsemble), // 11
     mel("StringAttk", 48u,  kStringsEnsemble), // 12
     mel("Harp",       46u,  kHarp), // 13: EPROM override
@@ -384,18 +389,18 @@ static_assert(arraySize(kGroup06Brass) == 9u, "Group 6 count must match EPROM 0x
 
 // Group 7: Wdwind (19 waves)
 inline constexpr Qs61WaveSpec kGroup07Wdwind[] = {
-    mel("Bassoon",    70u,  kClarinet), // 1
+    mel("Bassoon",    70u,  kClarinet, false, false, -12.0f), // 1
     mel("Oboe",       68u,  kClarinet), // 2
     mel("EnglishHrn", 69u,  kClarinet), // 3
     mel("Clarinet",   71u,  kClarinet), // 4
-    mel("Bari Sax",   67u,  kSaxophone), // 5
+    mel("Bari Sax",   67u,  kSaxophone, false, false, -12.0f), // 5
     mel("BrthyTenor", 66u,  kSaxophone), // 6
     mel("Alto Sax",   65u,  kSaxophone), // 7
     mel("SopranoSax", 64u,  kSaxophone), // 8
     mel("Velo Sax",   65u,  kSaxophone), // 9
-    mel("Flute",      73u,  kFlute), // 10: EPROM override
-    mel("Flute Wave", 73u,  kFlute), // 11
-    mel("Shakuhachi", 77u,  kFlute), // 12
+    mel("Flute",      73u,  kFlute, false, false, 12.0f), // 10: EPROM override
+    mel("Flute Wave", 73u,  kFlute, false, false, 12.0f), // 11
+    mel("Shakuhachi", 77u,  kFlute, false, false, 12.0f), // 12
     mel("PanPipe Hd", 75u,  kFlute), // 13
     mel("PanPipe Md", 75u,  kFlute), // 14
     mel("PanPipe Sf", 75u,  kFlute), // 15
@@ -414,51 +419,51 @@ inline constexpr Qs61WaveSpec kGroup08Synth[] = {
     mel("Velo Pad 1", 90u,  kWarmPad), // 4
     mel("Velo Pad 2", 90u,  kWarmPad), // 5
     mel("Velo Pad 3", 90u,  kWarmPad), // 6
-    mel("AcidSweep1", 38u,  kSoftRez), // 7
-    mel("AcidSweep2", 38u,  kSoftRez), // 8
-    mel("AcidSweep3", 38u,  kSoftRez), // 9
-    mel("AcidSweep4", 38u,  kSoftRez), // 10
-    mel("AcidSweep5", 38u,  kSoftRez), // 11
-    mel("VeloAcid 1", 38u,  kSoftRez), // 12
-    mel("VeloAcid 2", 38u,  kSoftRez), // 13
-    mel("VeloAcid 3", 38u,  kSoftRez), // 14
-    mel("VeloAcid 4", 38u,  kSoftRez), // 15
-    mel("Chirp Rez1", 90u,  kSoftChirp), // 16
-    mel("Chirp Rez2", 90u,  kSoftChirp), // 17
-    mel("Chirp RezV", 90u,  kSoftChirp), // 18
-    mel("Quack Rez1", 87u,  kSoftRez), // 19
-    mel("Quack Rez2", 87u,  kSoftRez), // 20
-    mel("Quack Rez3", 87u,  kSoftRez), // 21
-    mel("Quack Rez4", 87u,  kSoftRez), // 22
-    mel("QuackRezV1", 87u,  kSoftRez), // 23
-    mel("QuackRezV2", 87u,  kSoftRez), // 24
-    mel("QuackRezV3", 87u,  kSoftRez), // 25
-    mel("Uni Rez 1",  81u,  kSuperSaw), // 26
-    mel("Uni Rez 2",  81u,  kSuperSaw), // 27
-    mel("Uni Rez 3",  81u,  kSuperSaw), // 28
-    mel("Uni Rez V",  81u,  kSuperSaw), // 29
+    mel("AcidSweep1", 38u,  kSoftRez, false, false, -12.0f), // 7
+    mel("AcidSweep2", 38u,  kSoftRez, false, false, -12.0f), // 8
+    mel("AcidSweep3", 38u,  kSoftRez, false, false, -12.0f), // 9
+    mel("AcidSweep4", 38u,  kSoftRez, false, false, -12.0f), // 10
+    mel("AcidSweep5", 38u,  kSoftRez, false, false, -12.0f), // 11
+    mel("VeloAcid 1", 38u,  kSoftRez, false, false, -12.0f), // 12
+    mel("VeloAcid 2", 38u,  kSoftRez, false, false, -12.0f), // 13
+    mel("VeloAcid 3", 38u,  kSoftRez, false, false, -12.0f), // 14
+    mel("VeloAcid 4", 38u,  kSoftRez, false, false, -12.0f), // 15
+    mel("Chirp Rez1", 90u,  kSoftChirp, false, false, -12.0f), // 16
+    mel("Chirp Rez2", 90u,  kSoftChirp, false, false, -12.0f), // 17
+    mel("Chirp RezV", 90u,  kSoftChirp, false, false, -12.0f), // 18
+    mel("Quack Rez1", 87u,  kSoftRez, false, false, -12.0f), // 19
+    mel("Quack Rez2", 87u,  kSoftRez, false, false, -12.0f), // 20
+    mel("Quack Rez3", 87u,  kSoftRez, false, false, -12.0f), // 21
+    mel("Quack Rez4", 87u,  kSoftRez, false, false, -12.0f), // 22
+    mel("QuackRezV1", 87u,  kSoftRez, false, false, -12.0f), // 23
+    mel("QuackRezV2", 87u,  kSoftRez, false, false, -12.0f), // 24
+    mel("QuackRezV3", 87u,  kSoftRez, false, false, -12.0f), // 25
+    mel("Uni Rez 1",  81u,  kSuperSaw, false, false, -12.0f), // 26
+    mel("Uni Rez 2",  81u,  kSuperSaw, false, false, -12.0f), // 27
+    mel("Uni Rez 3",  81u,  kSuperSaw, false, false, -12.0f), // 28
+    mel("Uni Rez V",  81u,  kSuperSaw, false, false, -12.0f), // 29
     mel("AnalogSqr1", 80u,  kPwmPulse), // 30
     mel("AnalogSqr2", 80u,  kPwmPulse), // 31
     mel("AnalogSqrV", 80u,  kPwmPulse), // 32
     mel("SyncLead 1", 81u,  kSyncLead), // 33
     mel("SyncLead 2", 81u,  kSyncLead), // 34
     mel("SyncLead V", 81u,  kSyncLead), // 35
-    mel("Seq Bass",   38u,  kSynthBass), // 36
-    mel("Seq BassV1", 38u,  kSynthBass), // 37
-    mel("Seq BassV2", 38u,  kSynthBass), // 38
-    mel("FatSynBass", 38u,  kSynthBass), // 39
+    mel("Seq Bass",   38u,  kSynthBass, false, false, -12.0f), // 36
+    mel("Seq BassV1", 38u,  kSynthBass, false, false, -12.0f), // 37
+    mel("Seq BassV2", 38u,  kSynthBass, false, false, -12.0f), // 38
+    mel("FatSynBass", 38u,  kSynthBass, false, false, -12.0f), // 39
     mel("TranceBas1", 38u,  kSynthBass), // 40
     mel("TranceBas2", 38u,  kSynthBass), // 41
     mel("VeloTrance", 38u,  kSynthBass), // 42
-    mel("FunkSynBs1", 38u,  kSynthBass), // 43
-    mel("FunkSynBs2", 38u,  kSynthBass), // 44
-    mel("FunkSynBs3", 38u,  kSynthBass), // 45
-    mel("FunkSynBsV", 38u,  kSynthBass), // 46
-    mel("FilterBass", 39u,  kSynthBass), // 47
-    mel("FM Bass",    39u,  kSynthBass), // 48
-    mel("FM/FiltVel", 39u,  kSynthBass), // 49
-    mel("Soft Chirp", 89u,  kSoftChirp), // 50: EPROM override
-    mel("Soft Rez",   89u,  kSoftRez), // 51: EPROM override
+    mel("FunkSynBs1", 38u,  kSynthBass, false, false, -12.0f), // 43
+    mel("FunkSynBs2", 38u,  kSynthBass, false, false, -12.0f), // 44
+    mel("FunkSynBs3", 38u,  kSynthBass, false, false, -12.0f), // 45
+    mel("FunkSynBsV", 38u,  kSynthBass, false, false, -12.0f), // 46
+    mel("FilterBass", 39u,  kSynthBass, false, false, -12.0f), // 47
+    mel("FM Bass",    39u,  kSynthBass, false, false, -12.0f), // 48
+    mel("FM/FiltVel", 39u,  kSynthBass, false, false, -12.0f), // 49
+    mel("Soft Chirp", 89u,  kSoftChirp, false, false, -12.0f), // 50: EPROM override
+    mel("Soft Rez",   89u,  kSoftRez, false, false, -12.0f), // 51: EPROM override
 };
 static_assert(arraySize(kGroup08Synth) == 51u, "Group 8 count must match EPROM 0x010744");
 
@@ -564,15 +569,15 @@ inline constexpr Qs61WaveSpec kGroup11Voice[] = {
     mel("Soft Oohs",  53u,  kChoirOoh), // 5
     mel("Oohs/Ahhs",  53u,  kChoirOoh), // 6
     mel("Ahhs/Oohs",  52u,  kChoirAah), // 7
-    mel("Whistle",    78u,  kFlute), // 8
+    mel("Whistle",    78u,  kFlute, false, false, 24.0f), // 8
     mel("Phonic",     54u,  kFormantWave), // 9
 };
 static_assert(arraySize(kGroup11Voice) == 9u, "Group 11 count must match EPROM 0x010744");
 
 // Group 12: Ethnic (16 waves)
 inline constexpr Qs61WaveSpec kGroup12Ethnic[] = {
-    mel("Sitar",      104u, kSitar), // 1
-    mel("Sitar Wave", 104u, kSitar), // 2
+    mel("Sitar",      104u, kSitar, false, false, -12.0f), // 1
+    mel("Sitar Wave", 104u, kSitar, false, false, -12.0f), // 2
     mel("Shamisen",   106u, kKoto), // 3
     mel("Koto",       107u, kKoto), // 4
     mel("DulcimerHd", 15u,  kHarp), // 5
@@ -581,9 +586,9 @@ inline constexpr Qs61WaveSpec kGroup12Ethnic[] = {
     mel("DulcimrVel", 15u,  kHarp), // 8
     mel("DulcmrWave", 15u,  kHarp), // 9
     mel("MandlnTrem", 15u,  kSteelGuitar), // 10
-    mel("Accordian",  21u,  kAccordion), // 11
+    mel("Accordian",  21u,  kAccordion, false, false, -12.0f), // 11
     mel("Harmonica",  22u,  kAccordion), // 12
-    mel("Banjo",      105u, kSteelGuitar), // 13
+    mel("Banjo",      105u, kSteelGuitar, false, false, -12.0f), // 13
     mel("Kalimba",    108u, kMarimba), // 14
     mel("Steel Drum", 114u, kVibes), // 15
     mel("Tuned Pipe", 14u,  kTubularBell), // 16
@@ -679,7 +684,7 @@ static_assert(arraySize(kGroup13Drums) == 82u, "Group 13 count must match EPROM 
 
 // Group 14: Percus (61 waves)
 inline constexpr Qs61WaveSpec kGroup14Percus[] = {
-    mel("Agogo",      113u, kDrumPerc, false, true), // 1
+    mel("Agogo",      113u, kDrumPerc, false, true, 20.67f), // 1
     drm("Bongo",      kKitStd,   60, kDrumPerc), // 2
     drm("Cabasa",     kKitStd,   69, kDrumPerc), // 3
     drm("Castanet",   kKitStd,   85, kDrumPerc), // 4
@@ -727,8 +732,8 @@ inline constexpr Qs61WaveSpec kGroup14Percus[] = {
     drm("Talk Up",    kKitStd,   60, kDrumPerc), // 46
     drm("Tambourine", kKitStd,   54, kDrumPerc), // 47
     drm("Timbale",    kKitStd,   65, kDrumPerc), // 48
-    mel("Timpani",    47u,  kDrumTom, false, true), // 49
-    mel("Null/Timp",  47u,  kDrumTom, false, true), // 50
+    mel("Timpani",    47u,  kDrumTom, false, true, -24.0f), // 49
+    mel("Null/Timp",  47u,  kDrumTom, false, true, -24.0f), // 50
     drm("Triangle 1", kKitStd,   81, kDrumPerc), // 51
     drm("Triangle 2", kKitStd,   81, kDrumPerc), // 52
     drm("TrianglSf1", kKitStd,   80, kDrumPerc), // 53
@@ -748,8 +753,8 @@ inline constexpr Qs61WaveSpec kGroup15SndFx[] = {
     mel("Rain 1",     122u, kNoiseWind), // 1
     mel("Rain 2",     122u, kNoiseWind), // 2
     mel("Bird Tweet", 123u, kSfxSweep, false, true), // 3
-    mel("Bird Loop",  123u, kNoiseWind), // 4
-    mel("Telephone",  124u, kSfxSweep, false, true), // 5
+    mel("Bird Loop",  123u, kNoiseWind, false, false, -11.28f), // 4
+    mel("Telephone",  124u, kSfxSweep, false, true, 10.51f), // 5
     mel("Jungle 1",   123u, kNoiseWind), // 6
     mel("Jungle 2",   123u, kNoiseWind), // 7
     mel("Jungle 3",   123u, kNoiseWind), // 8
@@ -776,7 +781,7 @@ inline constexpr Qs61WaveSpec kGroup15SndFx[] = {
     drm("Zap Attk 1", kKitStd,   27, kSfxSweep), // 29
     drm("Zap Attk 2", kKitStd,   27, kSfxSweep), // 30
     drm("Zap Attk 3", kKitStd,   27, kSfxSweep), // 31
-    mel("Fret Noise", 120u, kMutedGuitar, false, true), // 32
+    mel("Fret Noise", 120u, kMutedGuitar, false, true, 7.0f), // 32
     mel("Sci Loop 1", 103u, kSfxSweep), // 33
     mel("Sci Loop 2", 103u, kSfxSweep), // 34
     mel("Sci Loop 3", 103u, kSfxSweep), // 35
@@ -1228,22 +1233,22 @@ static_assert(arraySize(kGroup53SndFx) == 82u, "Group 53 count must match EPROM 
 
 // Group 54: Wave (drum mode) (63 waves)
 inline constexpr Qs61WaveSpec kGroup54Wave[] = {
-    mel("High Sine",  79u,  kSineWave), // 1
+    mel("High Sine",  79u,  kSineWave, false, false, 12.0f), // 1
     mel("Mid Sine",   79u,  kSineWave), // 2
-    mel("Low Sine",   79u,  kSineWave), // 3
+    mel("Low Sine",   79u,  kSineWave, false, false, -12.0f), // 3
     mel("HiWhitNoiz", 122u, kNoiseWind), // 4
     mel("MidWhtNoiz", 122u, kNoiseWind), // 5
     mel("LowWhtNoiz", 122u, kNoiseWind), // 6
-    mel("HiSpectral", 121u, kNoiseWind), // 7
-    mel("LoSpectral", 121u, kNoiseWind), // 8
-    mel("HiCrickets", 123u, kNoiseWind), // 9
-    mel("LoCrickets", 123u, kNoiseWind), // 10
+    mel("HiSpectral", 121u, kNoiseWind, false, false, 12.0f), // 7
+    mel("LoSpectral", 121u, kNoiseWind, false, false, -12.0f), // 8
+    mel("HiCrickets", 123u, kNoiseWind, false, false, 12.0f), // 9
+    mel("LoCrickets", 123u, kNoiseWind, false, false, -12.0f), // 10
     mel("Inharm 1",   93u,  kDigitalBell), // 11
     mel("Inharm 2",   93u,  kDigitalBell), // 12
-    mel("High Saw",   81u,  kAnalogSaw), // 13
-    mel("Low Saw",    81u,  kAnalogSaw), // 14
-    mel("High Pulse", 80u,  kPwmPulse), // 15
-    mel("Low Pulse",  80u,  kPwmPulse), // 16
+    mel("High Saw",   81u,  kAnalogSaw, false, false, 12.0f), // 13
+    mel("Low Saw",    81u,  kAnalogSaw, false, false, -12.0f), // 14
+    mel("High Pulse", 80u,  kPwmPulse, false, false, 12.0f), // 15
+    mel("Low Pulse",  80u,  kPwmPulse, false, false, -12.0f), // 16
     mel("Hi AcidRez", 38u,  kSoftRez), // 17
     mel("LowAcidRez", 38u,  kSoftRez), // 18
     mel("Metal Wave", 93u,  kDigitalBell), // 19
@@ -1278,8 +1283,8 @@ inline constexpr Qs61WaveSpec kGroup54Wave[] = {
     mel("Hi Piano",   0u,   kPianoGrandL), // 48
     mel("Mid Piano",  0u,   kPianoGrandL), // 49
     mel("Low Piano",  0u,   kPianoGrandL), // 50
-    mel("High Sync",  81u,  kSyncLead), // 51
-    mel("Low Sync",   81u,  kSyncLead), // 52
+    mel("High Sync",  81u,  kSyncLead, false, false, 12.0f), // 51
+    mel("Low Sync",   81u,  kSyncLead, false, false, -12.0f), // 52
     mel("Hi Synth",   81u,  kAnalogSaw), // 53
     mel("LowSynth",   81u,  kAnalogSaw), // 54
     mel("Ahhs High",  52u,  kChoirAah), // 55
@@ -1320,6 +1325,113 @@ inline constexpr const Qs61WaveSpec* kOverrideWaves[] = {
     &kGroup54Wave[62], // #21: (54, 63) TunePipeLo
 };
 static_assert(arraySize(kOverrideWaves) == 21u, "QS6.1 EPROM has 21 override waves");
+
+// Darker variants that share the SoundFont sample of another wave. The cutoffs are estimates.
+struct ToneVariant { const char* nameTag; float cutoffHz; };
+inline constexpr ToneVariant kToneVariants[] = {
+    { "Dark", 1800.0f }, { "Drk", 1800.0f }, { "Soft", 900.0f }, { "Sft", 900.0f }, { "Marimba Sf", 900.0f },
+    { "DulcimerMd", 1800.0f }, { "DulcimerSf", 900.0f }, { "PanPipe Md", 1800.0f }, { "PanPipe Sf", 900.0f },
+};
+
+// Velocity-switched waves, softest layer first. In an "A/B" name, A is the loud layer.
+// The order inside a numbered series is a guess.
+struct WaveStack {
+    const char* name;
+    std::array<const char*, 3> layers;
+};
+
+inline constexpr WaveStack kWaveStacks[] = {
+    { "VeloPianoL", { "SoftPianoL", "GrndPianoL" } },
+    { "VeloPianoR", { "SoftPianoR", "GrndPianoR" } },
+    { "VeloRoads1", { "Dark Roads", "BriteRoads" } },
+    { "VeloRoads2", { "Soft Roads", "BriteRoads" } },
+    { "VeloRoads3", { "Soft Roads", "Dark Roads" } },
+    { "VelAtkTine", { "Soft Tines", "FM Tines" } },
+    { "Vel FM Pno", { "Soft Tines", "FM Piano" } },
+    { "VelAtkClav", { "ClavntWave", "Clavinet" } },
+    { "VAtkHarpsi", { "HarpsiWave", "Harpsicord" } },
+    { "MarimbaVel", { "Marimba Sf", "Marimba Hd" } },
+    { "FMTublrVel", { "FMTublrSft", "FMTblrBell" } },
+    { "Nylon/Harm", { "ClsHarmncs", "NylonGuitr" } },
+    { "Nylon/Harp", { "Harp", "NylonGuitr" } },
+    { "Sngle/Mute", { "MuteGuitar", "SingleCoil" } },
+    { "DCoil/Harm", { "ElecHarmnc", "DoubleCoil" } },
+    { "DCoil/Jazz", { "JazzGuitar", "DoubleCoil" } },
+    { "D/S Coil",   { "SingleCoil", "DoubleCoil" } },
+    { "PwrH/MGtr1", { "MicroGuitr", "Pwr Harm 1" } },
+    { "PwrH/MGtr2", { "MicroGuitr", "Pwr Harm 2" } },
+    { "Mute Velo",  { "MuteGuitar", "Metal Mute" } },
+    { "MGtr/MtlMt", { "Metal Mute", "MicroGuitr" } },
+    { "MtlMut/Hrm", { "Pwr Harm 1", "Metal Mute" } },
+    { "PwrHrmVel1", { "Pwr Harm 1", "Pwr Harm 2" } },
+    { "PwrHrmVel2", { "Pwr Harm 1", "Pwr Harm 3" } },
+    { "PwrHrmVel3", { "Pwr Harm 2", "Pwr Harm 3" } },
+    { "Studio/Hrm", { "BassHarmnc", "StudioBass" } },
+    { "Slp/Studio", { "StudioBass", "Slap Bass" } },
+    { "Slap/Harm",  { "BassHarmnc", "Slap Bass" } },
+    { "Slap/Pop",   { "Bass Pop", "Slap Bass" } },
+    { "Pop/Slap",   { "Slap Bass", "Bass Pop" } },
+    { "Pop/Harm",   { "BassHarmnc", "Bass Pop" } },
+    { "Harm/Pop",   { "Bass Pop", "BassHarmnc" } },
+    { "Jazz Velo",  { "JazzFingrd", "JazzPicked" } },
+    { "Stik/Harm",  { "BassHarmnc", "Stik Bass" } },
+    { "Harm/Stik",  { "Stik Bass", "BassHarmnc" } },
+    { "VelAcoBass", { "AcousBass1", "AcousBass2" } },
+    { "3-VelBass1", { "StudioBass", "Slap Bass", "Bass Pop" } },
+    { "3-VelBass2", { "JazzFingrd", "JazzPicked", "Slap Bass" } },
+    { "3-VelBass3", { "Muted Bass", "JazzPicked", "Slap Bass" } },
+    { "3-VelBass4", { "Muted Bass", "JazzFingrd", "JazzPicked" } },
+    { "Pizz/Strng", { "StringEnsm", "Pizz Sectn" } },
+    { "Strng/Pizz", { "Pizz Sectn", "StringEnsm" } },
+    { "Velo Sax",   { "BrthyTenor", "Alto Sax" } },
+    { "PanPipeVel", { "PanPipe Sf", "PanPipe Md", "PanPipe Hd" } },
+    { "Velo Pad 1", { "M Pad", "J Pad" } },
+    { "Velo Pad 2", { "X Pad", "J Pad" } },
+    { "Velo Pad 3", { "X Pad", "M Pad" } },
+    { "VeloAcid 1", { "AcidSweep2", "AcidSweep1" } },
+    { "VeloAcid 2", { "AcidSweep3", "AcidSweep2" } },
+    { "VeloAcid 3", { "AcidSweep4", "AcidSweep3" } },
+    { "VeloAcid 4", { "AcidSweep5", "AcidSweep4" } },
+    { "Chirp RezV", { "Chirp Rez1", "Chirp Rez2" } },
+    { "QuackRezV1", { "Quack Rez1", "Quack Rez2" } },
+    { "QuackRezV2", { "Quack Rez2", "Quack Rez3" } },
+    { "QuackRezV3", { "Quack Rez3", "Quack Rez4" } },
+    { "Uni Rez V",  { "Uni Rez 3", "Uni Rez 2", "Uni Rez 1" } },
+    { "AnalogSqrV", { "AnalogSqr2", "AnalogSqr1" } },
+    { "SyncLead V", { "SyncLead 1", "SyncLead 2" } },
+    { "Seq BassV1", { "FilterBass", "Seq Bass" } },
+    { "Seq BassV2", { "FM Bass", "Seq Bass" } },
+    { "VeloTrance", { "TranceBas2", "TranceBas1" } },
+    { "FunkSynBsV", { "FunkSynBs3", "FunkSynBs2", "FunkSynBs1" } },
+    { "FM/FiltVel", { "FilterBass", "FM Bass" } },
+    { "Velo Pulse", { "50% Pulse", "20% Pulse", "10% Pulse" } },
+    { "Velo Saw 1", { "Saw Fltr 2", "Saw Fltr 1" } },
+    { "Velo Saw 2", { "Saw Fltr 3", "Saw Fltr 2" } },
+    { "Velo Saw 3", { "Saw Fltr 4", "Saw Fltr 3" } },
+    { "Velo Saw 4", { "Saw Fltr 5", "Saw Fltr 4" } },
+    { "Velo Saw 5", { "Saw Fltr 6", "Saw Fltr 5" } },
+    { "Velo Saw 6", { "Saw Fltr 7", "Saw Fltr 6" } },
+    { "VelAcidWav", { "Acid Saw", "AcidRezSqr" } },
+    { "VeloSquare", { "Sqr Fltr 2", "Sqr Fltr 1", "MiniSquare" } },
+    { "Velo Tri",   { "Tri Filter", "Mini Tri" } },
+    { "HSync/Rect", { "Rectanglar", "Hard Sync" } },
+    { "RingMod V1", { "Pure Sine", "Ring Mod" } },
+    { "RingMod V2", { "Rectanglar", "Ring Mod" } },
+    { "HiPassVel1", { "HiPassSaw1", "HiPassSaw2" } },
+    { "HiPassVel2", { "HiPassSaw1", "HiPassSaw3" } },
+    { "HiPassVel3", { "HiPassSaw1", "HiPassSaw4" } },
+    { "HiPassVel4", { "HiPassSaw2", "HiPassSaw3" } },
+    { "HiPassVel5", { "HiPassSaw2", "HiPassSaw4" } },
+    { "HiPassVel6", { "HiPassSaw3", "HiPassSaw4" } },
+    { "VeloAdditv", { "Additive 1", "Additive 2" } },
+    { "VelScience", { "Science 1", "Science 2", "Science 3" } },
+    { "VeloNoise1", { "FiltrNoise", "WhiteNoise" } },
+    { "VeloNoise2", { "ShapeNoise", "WhiteNoise" } },
+    { "VeloNoise3", { "FiltrNoise", "ShapeNoise" } },
+    { "Oohs/Ahhs",  { "VocalAhhs", "VocalOohs" } },
+    { "Ahhs/Oohs",  { "VocalOohs", "VocalAhhs" } },
+    { "DulcimrVel", { "DulcimerSf", "DulcimerMd", "DulcimerHd" } },
+};
 
 struct GroupTable {
     const Qs61WaveSpec* data;
@@ -1380,6 +1492,19 @@ inline constexpr bool matchesName10(const char* input10, const char* canonical) 
         }
     }
     return true;
+}
+
+// Wave names are unique across the keyboard groups 0..15.
+inline constexpr const Qs61WaveSpec* findWaveByName(const char* name) noexcept {
+    for (int group = 0; group <= 15; ++group) {
+        const GroupTable table = findGroupTable(group);
+        for (size_t i = 0u; i < table.count; ++i) {
+            if (matchesName10(name, table.data[i].name)) {
+                return &table.data[i];
+            }
+        }
+    }
+    return nullptr;
 }
 
 inline constexpr size_t kTotalCatalogWaves =
@@ -1448,6 +1573,55 @@ inline constexpr const Qs61WaveSpec* lookupQs61OverrideWave(const char* name10) 
         }
     }
     return nullptr;
+}
+
+// The velocity layers of a wave, softest first, or the wave itself.
+inline std::vector<Qs61WaveSpec> resolveQs61Layers(const Qs61WaveSpec& spec) {
+    const auto* stack = std::find_if(
+        std::begin(detail::kWaveStacks), std::end(detail::kWaveStacks),
+        [&](const detail::WaveStack& s) { return detail::matchesName10(s.name, spec.name); });
+    if (stack == std::end(detail::kWaveStacks)) {
+        return { spec };
+    }
+    std::vector<Qs61WaveSpec> layers;
+    for (const char* name : stack->layers) {
+        if (name != nullptr) {
+            layers.push_back(*detail::findWaveByName(name));
+        }
+    }
+    return layers;
+}
+
+// How the Sound ROM's version of a wave differs from the SoundFont instrument that replaces it
+struct Qs61WaveShape {
+    float loopSeconds = 0.0f;       // Shortest static loop that replaces the recorded decay, 0 = none
+    float earliestLoopStart = 0.0f; // Seconds
+    float latestLoopStart = 0.0f;
+    float toneHz = 0.0f;            // One-pole low-pass for the darker variants, 0 = none
+    bool isPureLoop = false;        // The wave has no attack
+    bool isReshaped = false;
+};
+
+// Loop times come from the embedded EPROM headers: the piano mean, and the range of the other decaying waves
+inline Qs61WaveShape lookupQs61WaveShape(const Qs61WaveSpec& spec) noexcept {
+    Qs61WaveShape shape;
+    if (spec.gmBank != detail::kBankMelodic || spec.isOneShot) {
+        return shape;
+    }
+    const int program = spec.gmProgram;
+    const bool isDecaying = program < 16 || (program >= 24 && program < 40) || program == 45 || program == 46
+                         || (program >= 104 && program < 109) || program == 114;
+    if (isDecaying) shape = { 0.03f, 0.01f, 0.3f };
+    if (program < 4) shape = { 0.5f, 1.1f, 1.1f };
+    shape.isPureLoop = std::strstr(spec.name, "Wave") != nullptr || std::strcmp(spec.name, "Percus Wav") == 0;
+    const auto* variant = std::find_if(
+        std::begin(detail::kToneVariants), std::end(detail::kToneVariants),
+        [&](const detail::ToneVariant& v) { return std::strstr(spec.name, v.nameTag) != nullptr; });
+    if (variant != std::end(detail::kToneVariants)) {
+        shape.toneHz = variant->cutoffHz;
+    }
+    shape.isReshaped = isDecaying || shape.isPureLoop || shape.toneHz > 0.0f;
+    return shape;
 }
 
 static_assert(lookupQs61Wave(0, 0).timbreHint == detail::kSilentNull, "waveIdx 0 is OFF");
