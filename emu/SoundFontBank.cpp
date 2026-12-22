@@ -1,6 +1,8 @@
 #include "SoundFontBank.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #ifdef _WIN32
 #include <filesystem>
@@ -8,6 +10,7 @@
 #include <fstream>
 #include <ios>
 #include <limits>
+#include <numeric>
 #include <utility>
 
 namespace qs61 {
@@ -845,7 +848,37 @@ bool loadBankFromSource(ByteSource& source,
     if (!readAndResolvePdta(source, dir.pdta, sampleCount, outPresets)) {
         return false;
     }
-    return loadSmpl(source, dir.smpl, outSamples);
+    if (!loadSmpl(source, dir.smpl, outSamples)) {
+        return false;
+    }
+
+    // FluidR3's guitar harmonics sound two octaves above the key
+    const auto harmonics = outPresets.find(makePresetKey(0u, 31u));
+    if (outName == "Fluid R3 GM" && harmonics != outPresets.end()) {
+        for (Sf2Zone& z : harmonics->second) z.coarseTune = static_cast<int16_t>(z.coarseTune - 24);
+    }
+
+    // Sound ROM waves are level: each preset's loudest zone peaks at kNormalizedPeak, and the rest within 6 dB of it
+    std::unordered_map<uint64_t, float> samplePeaks;
+    for (auto& preset : outPresets) {
+        float loudest = 0.0f;
+        for (Sf2Zone& z : preset.second) {
+            float& peak = samplePeaks[(static_cast<uint64_t>(z.start) << 32) | z.end];
+            if (peak == 0.0f) {
+                const int largest = std::accumulate(outSamples.begin() + z.start, outSamples.begin() + z.end, 0,
+                                                    [](int a, int x) { return std::max(a, std::abs(x)); });
+                peak = std::max(static_cast<float>(largest) * kInvInt16Scale, 0.01f);
+            }
+            z.peak = peak;
+            // FluidSynth and EMU8k convention: 0.4 * 0.1 dB per centibel
+            z.gain = std::pow(10.0f, static_cast<float>(z.attenuationCb) / -500.0f);
+            loudest = std::max(loudest, z.gain * z.peak);
+        }
+        for (Sf2Zone& z : preset.second) {
+            z.gain = std::max(z.gain / loudest, 0.5f / z.peak) * kNormalizedPeak;
+        }
+    }
+    return true;
 }
 
 } // namespace

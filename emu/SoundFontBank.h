@@ -8,6 +8,8 @@
 
 namespace qs61 {
 
+inline constexpr float kNormalizedPeak = 0.9f;
+
 /**
  * Resolved SoundFont 2 (SF2.01) zone produced by intersecting a preset zone
  * with an instrument zone and binding the referenced 16-bit PCM sample header.
@@ -31,6 +33,8 @@ struct Sf2Zone {
                                  // EMU8k/FluidSynth uses 0.4 * 0.1 dB/cB (10^(-cb/500))
     int16_t pan = 0;             // -500..+500 (0.1% units)
     int16_t scaleTuning = 100;   // cents per MIDI key (0..1200)
+    float peak = 1.0f;           // largest sample magnitude (0..1)
+    float gain = 1.0f;           // attenuation, scaled so the preset's loudest zone peaks at kNormalizedPeak
 };
 
 /**

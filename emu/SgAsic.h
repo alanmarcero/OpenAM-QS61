@@ -23,7 +23,6 @@ struct SgVoiceState {
     uint8_t routeReg = 0x32; // 0x42: bit 7 = AUX (when pan < 7), bits 6..4 = pan (0..6, 7 = OUT=OFF), bits 3..2 = FX bus, bits 1..0 = ramp rate
     uint8_t panReg = 0x00;   // 0x43: 8-bit pre-pan mono FX bus send level (0..255)
     bool isOneShot = false;
-    bool hasLooped = false;
     bool isAux = false;
     uint8_t stealPolls = 0;
     float lastSample = 0.0f;
@@ -32,7 +31,6 @@ struct SgVoiceState {
     const SynthWaveCacheEntry* cachedWave = nullptr;
     uint32_t cachedGen = 0;
     double overridePos = 0.0;
-    bool overrideHasLooped = false;
     bool overrideInitialized = false;
     bool lpFineActive = false; // Set when firmware cmd 0x88 observes pos >= loopStart (adds dw1[15:8])
     bool pendingAsyncWave = false;

@@ -32,6 +32,7 @@ add_library(qs61_core STATIC
     emu/H8510Disasm.cpp
     emu/SoundFontBank.cpp
     emu/VirtualSoundRom.cpp
+    emu/WaveRecipes.cpp
     emu/SgAsic.cpp
     emu/FxAsic.cpp
     emu/Qs61Board.cpp)
@@ -156,8 +157,8 @@ if(QS61_BUILD_PLUGIN)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
             add_test(NAME qs61_stuck_notes COMMAND AlesisQS61Shot --verify-stuck-notes
                 "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
-        endif()
             add_test(NAME qs61_panel_buttons COMMAND AlesisQS61Shot --verify-buttons
                 "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
+        endif()
     endif()
 endif()

@@ -1,6 +1,8 @@
 #pragma once
 
+#include "Qs61WaveMap.h"
 #include "SoundFontBank.h"
+#include "WaveRecipes.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -118,6 +120,8 @@ struct VirtualZoneInfo {
     std::string name;
     WaveTimbre timbre = WaveTimbre::AnalogSaw;
     double rootMidi = 60.0; // Exact root note + fine/256 for zero-detune pitch lock
+    float pitchOffset = 0.0f; // Semitones the wave sounds above rootMidi
+    const WaveRecipe* recipe = nullptr;
     int8_t lpFine = 0;      // Signed dw1[15:8] loop fine-tune (1/256 st added by firmware once pos >= loopStart)
     uint8_t epromGain = 0;  // Raw dw1[7:2] (0..63) normalization gain for EPROM override zones
     uint8_t keyLo = 0;
@@ -138,7 +142,17 @@ struct VirtualZoneInfo {
     Sf2Zone sf2Zone{};
     double sf2EffectiveRoot = 60.0;
     float sf2GainScale = 1.0f;
+    Qs61WaveShape shape;
 };
+
+struct ReshapedWave {
+    std::vector<int16_t> samples;
+    int loopStart = 0;
+    int loopLen = 0; // 0 = one-shot
+};
+
+// Cuts a SoundFont zone to an attack and a static loop, as the Sound ROM holds it. The peak stays the same.
+ReshapedWave reshapeSf2Zone(const int16_t* samples, const Sf2Zone& zone, const Qs61WaveShape& shape);
 
 struct SynthWaveCacheEntry {
     std::vector<int16_t> samples;
@@ -168,9 +182,12 @@ struct SynthWaveCacheEntry {
  *
  * Internal address space (0x000000..0x7FFFFF) priority order:
  *  1. External 16 MB hardware Sound ROM dump (raw 16-bit PCM & headers).
- *  2. Loaded SoundFont 2 (.sf2) bank mapped via Qs61WaveMap (zero-copy PCM).
- *  3. Built-in multi-zone synthesized Virtual Sound ROM fallback (with bounded
- *     LRU cache and optional off-audio-thread background synthesis).
+ *  2. WaveRecipes for the waves of simple oscillators, drawbars and noise.
+ *  3. Loaded SoundFont 2 (.sf2) bank mapped via Qs61WaveMap: zero-copy PCM, or
+ *     a copy that reshapeSf2Zone cuts to the attack and loop of the original.
+ *  4. Built-in multi-zone synthesized Virtual Sound ROM fallback.
+ * Computed and reshaped waves use a bounded LRU cache, with optional
+ * off-audio-thread background synthesis.
  *
  * External PCMCIA QCard slots (strictly bounds-checked, never wrapped):
  *  - Slot 0 (Card A): 0x800000..0xBFFFFF (up to 4M 16-bit words = 8 MB).
@@ -292,7 +309,8 @@ private:
         uint64_t key = 0;
         uint32_t epoch = 0;
         WaveTimbre timbre = WaveTimbre::AnalogSaw;
-        double rootMidi = 60.0;
+        const WaveRecipe* recipe = nullptr;
+        double rootMidi = 60.0; // Sounding pitch at the zone's root key
         double midKey = 60.0;
         int8_t lpFine = 0;
         uint8_t epromGain = 0;
@@ -305,6 +323,11 @@ private:
         bool isEpromOverride = false;
         bool softVelocity = false;
         uint32_t seed = 0;
+        const int16_t* sf2Samples = nullptr; // Set only for reshaped zones
+        Sf2Zone sf2Zone{};
+        Qs61WaveShape shape;
+        double sf2PitchScale = 1.0;
+        float sf2GainScale = 1.0f;
     };
 
     struct CompletedJob {

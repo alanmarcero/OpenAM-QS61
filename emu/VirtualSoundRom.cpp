@@ -1,5 +1,6 @@
 #include "VirtualSoundRom.h"
 #include "Qs61WaveMap.h"
+#include "WaveRecipes.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,10 +15,10 @@ static_assert(static_cast<uint8_t>(WaveTimbre::SilentNull) == detail::kSilentNul
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 6.28318530717958647692;
-constexpr double kSampleRate = 48000.0;
 constexpr double kMaxHarmCeilingHz = 19500.0;
+constexpr double kMinSynthHz = 27.5;
+constexpr double kMaxSynthHz = 12000.0;
 
 constexpr size_t kVirtualHeaderWordCount = 0x20000u;
 constexpr size_t kEpromMaxCopyBytes = 0x80000u;
@@ -33,6 +34,15 @@ constexpr int kMaxVelLayers = 3;                      // Firmware 0x003D0B..0x00
 constexpr uint16_t kSampleTypeMono = 0x0001u;
 constexpr uint16_t kSampleTypeRight = 0x0002u;
 constexpr uint16_t kSampleTypeLeft = 0x0004u;
+constexpr uint32_t kDummyHeaderLen = 4096u;           // Waves played through an override only need a looped header
+constexpr uint32_t kDummyHeaderLoopOff = 2048u;
+constexpr int kLoopMatchWindow = 1024;                 // Samples compared to fit a static loop
+constexpr double kLoopSearchSeconds = 0.04;            // Longer than one period of the lowest key
+constexpr double kLoopLevel = 0.25;                    // A static loop starts before the note falls 12 dB
+constexpr int kRecipeKeyZones = 14;
+constexpr double kRecipeLowKey = 18.0;                // The outer zones extend to the ends of the keyboard
+constexpr double kRecipeKeySpan = 84.0;
+constexpr std::array<uint16_t, kMaxVelLayers> kStackVelSplits = { 0x8080u, 0x6080u, 0x4060u }; // Two-layer split as in PwrH/MGtr2
 
 struct ZoneLayout {
     int numZones;
@@ -95,8 +105,16 @@ constexpr std::array<DrumKitSlot, 8> kGmDrumKit8 = {{
     { 0x80, 62, WaveTimbre::DrumPerc },
 }};
 
+struct WaveLayer {
+    Qs61WaveSpec spec;
+    const WaveRecipe* recipe;
+    const std::vector<Sf2Zone>* zones;
+};
+
 struct WaveEmitDesc {
     double rootMidi = 60.0;
+    float pitchOffset = 0.0f;
+    const WaveRecipe* recipe = nullptr;
     uint16_t gainBits = 0x00D0u;
     uint32_t headerLen = 18000u;
     uint32_t headerLoopOff = 17996u;
@@ -110,6 +128,7 @@ struct WaveEmitDesc {
     Sf2Zone sf2Zone{};
     double sf2EffectiveRoot = 60.0;
     float sf2GainScale = 1.0f;
+    Qs61WaveShape shape;
 };
 
 struct WavePlan {
@@ -171,10 +190,6 @@ std::string trimCopy(std::string s) {
     return s.substr(i);
 }
 
-double midiToHz(double midiNote) noexcept {
-    return 440.0 * std::pow(2.0, (midiNote - 69.0) / 12.0);
-}
-
 double nextLcgNoise(uint32_t& rng) noexcept {
     rng = rng * 1664525u + 1013904223u;
     return (static_cast<double>(rng >> 16) / 32768.0) - 1.0;
@@ -194,13 +209,6 @@ double computeMaxUpSemitones(double rootMidi, uint8_t keyHi, bool isTopZone) noe
         ? std::min<double>(static_cast<double>(keyHi), std::max(96.0, rootMidi + 5.0))
         : static_cast<double>(keyHi);
     return std::clamp(effHi - rootMidi, 0.0, 12.0);
-}
-
-bool isVelocitySwitchedName(const char* name) noexcept {
-    if (name == nullptr) {
-        return false;
-    }
-    return std::strstr(name, "Vel") != nullptr || std::strstr(name, "VAtk") != nullptr;
 }
 
 constexpr unsigned char toLowerAscii(unsigned char c) noexcept {
@@ -240,25 +248,6 @@ constexpr bool isLongAcousticTimbre(WaveTimbre t) noexcept {
         || t == WaveTimbre::Pizzicato;
 }
 
-constexpr WaveTimbre softerTimbre(WaveTimbre t) noexcept {
-    switch (t) {
-        case WaveTimbre::PianoGrandL:
-        case WaveTimbre::PianoGrandR:
-        case WaveTimbre::PianoDarkL:
-        case WaveTimbre::PianoDarkR:    return WaveTimbre::PianoSoft;
-        case WaveTimbre::PianoBriteL:   return WaveTimbre::PianoDarkL;
-        case WaveTimbre::PianoBriteR:   return WaveTimbre::PianoDarkR;
-        case WaveTimbre::RhodesBrite:   return WaveTimbre::RhodesDark;
-        case WaveTimbre::RhodesDark:    return WaveTimbre::RhodesSoft;
-        case WaveTimbre::DistGuitar:    return WaveTimbre::OverdriveGuitar;
-        case WaveTimbre::OverdriveGuitar: return WaveTimbre::CleanGuitar;
-        case WaveTimbre::SlapBass:      return WaveTimbre::FingerBass;
-        case WaveTimbre::SuperSaw:      return WaveTimbre::WarmPad;
-        case WaveTimbre::OrganRock:     return WaveTimbre::OrganB3Full;
-        default:                        return t;
-    }
-}
-
 constexpr uint16_t selectGainBits(int groupId, int waveIdx, WaveTimbre timbre, bool softVelocity) noexcept {
     int gain6 = 52; // 0xD0 calibrated melodic headroom (replaces maxed 0xFC)
     if (groupId == 0 && waveIdx == 1) {
@@ -277,13 +266,6 @@ constexpr uint16_t selectGainBits(int groupId, int waveIdx, WaveTimbre timbre, b
         gain6 = std::max(40, gain6 - 5);
     }
     return static_cast<uint16_t>((gain6 & 0x3F) << 2);
-}
-
-float sf2AttenuationToGain(int16_t attCb, int8_t gainDb) noexcept {
-    // FluidSynth / EMU8k attenuation convention: 0.4 * 0.1 dB per centibel (10^(-cb/500)).
-    const double db = -0.04 * static_cast<double>(std::max<int16_t>(0, attCb))
-                    + static_cast<double>(gainDb);
-    return static_cast<float>(std::clamp(std::pow(10.0, db / 20.0), 0.15, 2.0));
 }
 
 std::vector<Sf2Zone> selectSf2ZonesSafe(const SoundFontBank& sf2, uint16_t bank,
@@ -312,10 +294,10 @@ std::vector<Sf2Zone> selectSf2ZonesSafe(const SoundFontBank& sf2, uint16_t bank,
             filtered.push_back(z);
         }
     }
-    if (!filtered.empty()) {
-        return filtered;
+    if (filtered.empty()) {
+        filtered = *zones;
     }
-    return *zones;
+    return filtered;
 }
 
 int rangeDistance(int value, uint8_t lo, uint8_t hi) noexcept {
@@ -402,7 +384,7 @@ double computeSf2EffectiveRoot(const Sf2Zone& z, const Qs61WaveSpec& spec,
     // Positive SF2 coarseTune/fineTuneCents raise sounding pitch, so subtract them from root.
     return baseKey
          - static_cast<double>(z.coarseTune)
-         - static_cast<double>(spec.coarseTranspose)
+         - static_cast<double>(spec.pitchOffset)
          - static_cast<double>(z.fineTuneCents) / 100.0
          + 12.0 * std::log2(kSampleRate / sr);
 }
@@ -412,31 +394,33 @@ WaveEmitDesc makeSf2EmitDesc(const Sf2Zone& z, int groupId, int waveIdx,
                              int zoneMidKey, bool softVel, int variation) noexcept {
     WaveEmitDesc d{};
     const double effRoot = computeSf2EffectiveRoot(z, spec, fixedDrumNote, zoneMidKey);
-    const bool looping = isSf2Looping(z, spec);
+    const Qs61WaveShape shape = lookupQs61WaveShape(spec);
+    const bool looping = shape.isReshaped || isSf2Looping(z, spec);
     const uint32_t rawLen = looping ? (z.loopEnd - z.start) : (z.end - z.start);
     const uint32_t rawLoopOff = looping
         ? (z.loopStart - z.start)
         : ((rawLen > 4u) ? (rawLen - 4u) : 0u);
     const uint32_t rawLoopLen = looping ? (z.loopEnd - z.loopStart) : 0u;
-    const bool needsOverride = (rawLoopOff > kMaxLoopOff18)
+    const bool needsOverride = shape.isReshaped || (rawLoopOff > kMaxLoopOff18)
                             || (rawLen > (kMaxLoopOff18 + 4u))
                             || (looping && rawLoopLen <= 8u);
 
     d.rootMidi = effRoot;
     d.gainBits = selectGainBits(groupId, waveIdx, timbreFromHint(spec.timbreHint), softVel);
     // Use a looped dummy header when needsOverride is set so firmware does not cut off >262k one-shots early.
-    d.headerLen = needsOverride ? 4096u : std::max<uint32_t>(rawLen, 4u);
-    d.headerLoopOff = needsOverride ? 2048u : rawLoopOff;
+    d.headerLen = needsOverride ? kDummyHeaderLen : std::max<uint32_t>(rawLen, 4u);
+    d.headerLoopOff = needsOverride ? kDummyHeaderLoopOff : rawLoopOff;
     d.timbre = timbreFromHint(spec.timbreHint);
     d.isOneShot = !looping;
     d.stereoRight = spec.isStereoRight;
     d.softVelocity = softVel;
     d.variation = variation;
-    d.hasSf2Zone = true;
+    d.hasSf2Zone = !shape.isReshaped;
     d.sf2NeedsOverride = needsOverride;
     d.sf2Zone = z;
     d.sf2EffectiveRoot = effRoot;
-    d.sf2GainScale = sf2AttenuationToGain(z.attenuationCb, spec.gainDb);
+    d.sf2GainScale = (fixedDrumNote >= 0) ? kNormalizedPeak / z.peak : z.gain;
+    d.shape = shape;
     return d;
 }
 
@@ -523,16 +507,17 @@ int countNaturalKeyZones(const std::vector<Sf2Zone>& zones, bool stereoRight) no
     return std::max(1, count);
 }
 
-bool buildSf2WavePlan(const std::vector<Sf2Zone>& zones, int groupId, int waveIdx,
-                      const Qs61WaveSpec& spec, bool forceSingleZone,
-                      uint32_t budgetWords, WavePlan& outPlan) {
+bool buildSf2WavePlan(std::vector<WaveLayer> layers, int groupId, int waveIdx,
+                      bool forceSingleZone, uint32_t budgetWords, WavePlan& outPlan) {
     outPlan = WavePlan{};
-    if (zones.empty()) {
+    if (std::any_of(layers.begin(), layers.end(), [](const WaveLayer& l) { return l.recipe != nullptr || l.zones->empty(); })) {
         return false;
     }
+    const Qs61WaveSpec spec = layers.back().spec;
+    const std::vector<Sf2Zone>& zones = *layers.back().zones;
     const int fixedDrum = spec.drumNote;
     if (forceSingleZone || fixedDrum >= 0 || budgetWords < headerWordCount(1, 2)) {
-        const int key = (fixedDrum >= 0) ? fixedDrum : 60;
+        const int key = (fixedDrum >= 0) ? fixedDrum : 60 + static_cast<int>(std::lround(spec.pitchOffset));
         const Sf2Zone* z = pickBestSf2Zone(zones, key, 110, spec.isStereoRight);
         if (z == nullptr) {
             return false;
@@ -545,9 +530,14 @@ bool buildSf2WavePlan(const std::vector<Sf2Zone>& zones, int groupId, int waveId
     }
 
     const int naturalNz = countNaturalKeyZones(zones, spec.isStereoRight);
-    const std::vector<uint8_t> velSplits = detectDistinctVelocitySplits(zones, spec.isMultiKeyKit, spec.isStereoRight);
     const int minZonesForMultiVel = std::min(naturalNz, spec.isMultiKeyKit ? 16 : 4);
-    int nv = 1;
+    const bool isStack = layers.size() > 1u;
+    std::vector<uint8_t> velSplits;
+    if (!isStack) {
+        velSplits = detectDistinctVelocitySplits(zones, spec.isMultiKeyKit, spec.isStereoRight);
+    }
+    int nv = static_cast<int>(layers.size());
+    outPlan.velSplitWord = kStackVelSplits[layers.size() - 1u];
     std::array<uint8_t, 2> chosenSplits = { 0x80u, 0x80u };
     std::array<int, kMaxVelLayers> velProbes = { 110, 110, 110 };
     if (velSplits.size() >= 2u && maxZonesForBudget(budgetWords, 3) >= minZonesForMultiVel) {
@@ -563,17 +553,24 @@ bool buildSf2WavePlan(const std::vector<Sf2Zone>& zones, int groupId, int waveId
         nv = 2;
         chosenSplits[0] = velSplits[velSplits.size() / 2u];
     }
-    if (nv == 2) {
+    if (!isStack && nv == 2) {
         outPlan.velSplitWord = static_cast<uint16_t>((static_cast<uint32_t>(chosenSplits[0]) << 8) | 0x80u);
         velProbes[0] = std::max(1, static_cast<int>(chosenSplits[0]) / 2);
         velProbes[1] = std::min(127, (static_cast<int>(chosenSplits[0]) + 128) / 2);
     }
-    if (nv == 3) {
+    if (!isStack && nv == 3) {
         outPlan.velSplitWord = static_cast<uint16_t>((static_cast<uint16_t>(chosenSplits[0]) << 8) | chosenSplits[1]);
         velProbes[0] = std::max(1, static_cast<int>(chosenSplits[0]) / 2);
         velProbes[1] = (static_cast<int>(chosenSplits[0]) + static_cast<int>(chosenSplits[1]) + 1) / 2;
         velProbes[2] = std::min(127, (static_cast<int>(chosenSplits[1]) + 128) / 2);
     }
+
+    layers.resize(static_cast<size_t>(nv), layers.back());
+    const auto pickLayerZone = [&](int v, int key) {
+        const WaveLayer& layer = layers[static_cast<size_t>(v)];
+        return pickBestSf2Zone(*layer.zones, key + static_cast<int>(std::lround(layer.spec.pitchOffset)),
+                               velProbes[static_cast<size_t>(v)], layer.spec.isStereoRight);
+    };
 
     std::vector<Sf2KeyRun> runs;
     runs.reserve(64u);
@@ -582,7 +579,7 @@ bool buildSf2WavePlan(const std::vector<Sf2Zone>& zones, int groupId, int waveId
         cur.keyLo = static_cast<uint8_t>(k);
         cur.keyHi = static_cast<uint8_t>(k);
         for (int v = 0; v < nv; ++v) {
-            cur.layers[static_cast<size_t>(v)] = pickBestSf2Zone(zones, k, velProbes[static_cast<size_t>(v)], spec.isStereoRight);
+            cur.layers[static_cast<size_t>(v)] = pickLayerZone(v, k);
         }
         if (!runs.empty() && sameRunLayers(runs.back(), cur, nv)) {
             runs.back().keyHi = cur.keyHi;
@@ -602,13 +599,11 @@ bool buildSf2WavePlan(const std::vector<Sf2Zone>& zones, int groupId, int waveId
         outPlan.splits.push_back(isLast ? 0x80u : std::min<uint8_t>(runs[z].keyHi, 126u));
         const int midKey = std::clamp((static_cast<int>(runs[z].keyLo) + static_cast<int>(runs[z].keyHi)) / 2, 0, 127);
         for (int v = 0; v < nv; ++v) {
-            const Sf2Zone* zone = pickBestSf2Zone(zones, midKey, velProbes[static_cast<size_t>(v)], spec.isStereoRight);
-            if (zone == nullptr) {
-                zone = &zones.front();
-            }
-            const bool softVel = (nv > 1 && v == 0);
+            const Qs61WaveSpec& layerSpec = layers[static_cast<size_t>(v)].spec;
+            const bool softVel = (!isStack && nv > 1 && v == 0);
             outPlan.descs.push_back(makeSf2EmitDesc(
-                *zone, groupId, waveIdx, spec, -1, midKey, softVel,
+                *pickLayerZone(v, midKey), groupId, waveIdx, layerSpec, -1,
+                midKey + static_cast<int>(std::lround(layerSpec.pitchOffset)), softVel,
                 waveIdx * 13 + static_cast<int>(z) * nv + v));
         }
     }
@@ -633,7 +628,7 @@ void computeFallbackTiming(WaveTimbre timbre, double rootMidi, bool isOneShot,
         outLoopOff = len - 4u; // <= 8 samples triggers firmware one-shot (0x002F12)
         return;
     }
-    const double f0 = std::clamp(midiToHz(rootMidi), 27.5, 4200.0);
+    const double f0 = std::clamp(midiToHz(rootMidi), kMinSynthHz, kMaxSynthHz);
     const double period = kSampleRate / f0;
     if (isLongAcousticTimbre(timbre)) {
         const uint32_t targetAttack = 69600u;
@@ -652,23 +647,49 @@ void computeFallbackTiming(WaveTimbre timbre, double rootMidi, bool isOneShot,
     outLen = targetAttack + loopLen;
 }
 
-const ZoneLayout* selectFallbackLayout(bool singleOnly, bool wantDualVel, uint32_t budgetWords) noexcept {
+const ZoneLayout* selectFallbackLayout(bool singleOnly, int nv, uint32_t budgetWords) noexcept {
     if (singleOnly) return &kZones1;
-    if (wantDualVel) {
-        if (budgetWords >= headerWordCount(8, 2)) return &kZones8;
-        if (budgetWords >= headerWordCount(6, 2)) return &kZones6;
-        return &kZones5;
-    }
-    if (budgetWords >= headerWordCount(8, 1)) return &kZones8;
-    if (budgetWords >= headerWordCount(6, 1)) return &kZones6;
-    if (budgetWords >= headerWordCount(5, 1)) return &kZones5;
-    if (budgetWords >= headerWordCount(4, 1)) return &kZones4;
+    if (budgetWords >= headerWordCount(8, nv)) return &kZones8;
+    if (budgetWords >= headerWordCount(6, nv)) return &kZones6;
+    if (budgetWords >= headerWordCount(5, nv)) return &kZones5;
+    if (budgetWords >= headerWordCount(4, nv)) return &kZones4;
     return &kZones1;
 }
 
-WavePlan buildFallbackWavePlan(int groupId, int waveIdx, const Qs61WaveSpec& spec,
+WavePlan buildComputedWavePlan(const std::vector<WaveLayer>& layers, int groupId, int waveIdx,
                                bool forceSingleZone, uint32_t budgetWords) {
     WavePlan plan{};
+    if (layers.back().recipe != nullptr) {
+        plan.numVelLayers = static_cast<int>(layers.size());
+        plan.velSplitWord = kStackVelSplits[layers.size() - 1u];
+
+        // Factory presets transpose noise to darken it, which needs a single zone
+        const RecipeSource source = layers.back().recipe->source;
+        const bool isUnpitched = source == RecipeSource::Noise || source == RecipeSource::Crickets;
+        const int nz = isUnpitched ? 1 : std::min(kRecipeKeyZones, maxZonesForBudget(budgetWords, plan.numVelLayers));
+        for (int d = 0; d < nz * plan.numVelLayers; ++d) {
+            const int z = d / plan.numVelLayers;
+            const int layerIdx = d % plan.numVelLayers;
+            const double keyLo = kRecipeLowKey + kRecipeKeySpan * z / nz;
+            const double keyHi = kRecipeLowKey + kRecipeKeySpan * (z + 1) / nz;
+            if (layerIdx == 0) plan.splits.push_back((z + 1 == nz) ? 0x80u : static_cast<uint8_t>(std::lround(keyHi) - 1));
+
+            const WaveLayer& layer = layers[static_cast<size_t>(layerIdx)];
+            WaveEmitDesc desc{};
+            desc.rootMidi = std::round(0.5 * (keyLo + keyHi));
+            desc.pitchOffset = layer.spec.pitchOffset;
+            desc.recipe = layer.recipe;
+            desc.timbre = timbreFromHint(layer.spec.timbreHint);
+            desc.headerLen = kDummyHeaderLen;
+            desc.headerLoopOff = kDummyHeaderLoopOff;
+            desc.gainBits = selectGainBits(groupId, waveIdx, desc.timbre, false);
+            desc.variation = waveIdx * 13 + d;
+            plan.descs.push_back(desc);
+        }
+        return plan;
+    }
+
+    const Qs61WaveSpec& spec = layers.back().spec;
     const WaveTimbre baseTimbre = timbreFromHint(spec.timbreHint);
     if (spec.isMultiKeyKit && !forceSingleZone && budgetWords >= headerWordCount(8, 1)) {
         const bool use24 = budgetWords >= headerWordCount(static_cast<int>(kGmDrumKit24.size()), 1);
@@ -692,32 +713,31 @@ WavePlan buildFallbackWavePlan(int groupId, int waveIdx, const Qs61WaveSpec& spe
 
     const bool singleOnly = forceSingleZone || spec.drumNote >= 0 || baseTimbre == WaveTimbre::SilentNull;
     const bool isGrndPianoL = (groupId == 0 && waveIdx == 1);
-    const bool wantDualVel = !singleOnly && !isGrndPianoL
-                          && isVelocitySwitchedName(spec.name)
-                          && budgetWords >= headerWordCount(5, 2);
+    const int nv = singleOnly ? 1 : static_cast<int>(layers.size());
     const ZoneLayout* layout = (isGrndPianoL && !singleOnly && budgetWords >= headerWordCount(12, 1))
         ? &kZones12
-        : selectFallbackLayout(singleOnly, wantDualVel, budgetWords);
+        : selectFallbackLayout(singleOnly, nv, budgetWords);
 
-    const int nv = wantDualVel ? 2 : 1;
     plan.numVelLayers = nv;
-    plan.velSplitWord = wantDualVel ? 0x5080u : 0x8080u;
+    plan.velSplitWord = kStackVelSplits[static_cast<size_t>(nv - 1)];
     const int nz = layout->numZones;
     plan.splits.assign(layout->splits.begin(), layout->splits.begin() + nz);
     plan.descs.reserve(static_cast<size_t>(nz * nv));
     for (int z = 0; z < nz; ++z) {
         const double root = static_cast<double>(layout->roots[static_cast<size_t>(z)]);
         for (int v = 0; v < nv; ++v) {
-            const bool softVel = (nv == 2 && v == 0);
+            const Qs61WaveSpec& layerSpec = layers[layers.size() - static_cast<size_t>(nv - v)].spec;
+            const bool softVel = (v + 1 < nv);
             WaveEmitDesc d{};
             d.rootMidi = root;
-            d.timbre = softVel ? softerTimbre(baseTimbre) : baseTimbre;
+            d.pitchOffset = layerSpec.pitchOffset;
+            d.timbre = timbreFromHint(layerSpec.timbreHint);
             d.isOneShot = spec.isOneShot;
             d.stereoRight = spec.isStereoRight;
             d.softVelocity = softVel;
             d.gainBits = selectGainBits(groupId, waveIdx, d.timbre, softVel);
             d.variation = waveIdx * 13 + z * nv + v;
-            computeFallbackTiming(d.timbre, d.rootMidi, d.isOneShot, d.headerLen, d.headerLoopOff);
+            computeFallbackTiming(d.timbre, d.rootMidi + d.pitchOffset, d.isOneShot, d.headerLen, d.headerLoopOff);
             plan.descs.push_back(d);
         }
     }
@@ -878,9 +898,8 @@ void seedDefaultShortLoopSpectrum(WaveTimbre timbre, int maxH, std::array<double
         if (maxH >= 4) coeffB[3] = 0.18;
         return;
     }
-    const double decay = (timbre == WaveTimbre::SoftRez || timbre == WaveTimbre::SoftChirp) ? 3.0 : 4.0;
     for (int h = 1; h <= maxH; ++h) {
-        coeffB[static_cast<size_t>(h - 1)] = (1.0 / static_cast<double>(h)) * std::exp(-static_cast<double>(h - 1) / decay);
+        coeffB[static_cast<size_t>(h - 1)] = (1.0 / static_cast<double>(h)) * std::exp(-static_cast<double>(h - 1) / 4.0);
     }
 }
 
@@ -1147,7 +1166,6 @@ constexpr std::array<double, 9> selectOrganDrawbars(WaveTimbre timbre) noexcept 
         case WaveTimbre::OrganB3Full: return { 0.75, 0.55, 0.85, 0.65, 0.45, 0.55, 0.30, 0.35, 0.50 };
         case WaveTimbre::OrganB3Perc: return { 0.60, 0.35, 0.90, 0.55, 0.20, 0.30, 0.10, 0.12, 0.15 };
         case WaveTimbre::OrganRock:   return { 0.85, 0.75, 0.95, 0.80, 0.65, 0.70, 0.45, 0.50, 0.65 };
-        case WaveTimbre::OrganJazz:   return { 0.70, 0.00, 0.90, 0.40, 0.00, 0.15, 0.00, 0.00, 0.20 };
         case WaveTimbre::OrganPipe:   return { 0.60, 0.20, 0.85, 0.70, 0.45, 0.60, 0.35, 0.40, 0.45 };
         default:                      return { 0.20, 0.10, 0.80, 0.55, 0.45, 0.38, 0.30, 0.24, 0.18 };
     }
@@ -1367,10 +1385,8 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
         case WaveTimbre::OrganB3Full:
         case WaveTimbre::OrganB3Perc:
         case WaveTimbre::OrganRock:
-        case WaveTimbre::OrganJazz:
         case WaveTimbre::OrganPipe:
         case WaveTimbre::Accordion: {
-            static constexpr double kDrawRatios[9] = { 0.5, 1.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0 };
             const std::array<double, 9> bars = selectOrganDrawbars(timbre);
 
             const double baseRotHz = (timbre == WaveTimbre::Accordion) ? 3.8
@@ -1428,26 +1444,6 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
                 if (effF0 * 3.0 < maxHarmFreq) v += (0.14 + 0.18 * mwah) * std::sin(3.0 * p) * std::exp(-t * 2.2);
                 if (effF0 * 4.0 < maxHarmFreq) v += 0.08 * std::sin(4.0 * p) * std::exp(-t * 3.5);
                 buf[static_cast<size_t>(i)] = v;
-            }
-            return;
-        }
-
-        case WaveTimbre::SynthBass: {
-            const int maxH = std::min(16, std::max(1, static_cast<int>(maxHarmFreq / effF0)));
-            double lp1 = 0.0, lp2 = 0.0;
-            for (int i = 0; i < len; ++i) {
-                const double t = static_cast<double>(i) / kSampleRate;
-                const double p1 = static_cast<double>(i) * w0;
-                const double p2 = static_cast<double>(i) * w0 * 1.0045;
-                double s = 0.0;
-                for (int h = 1; h <= maxH; ++h) {
-                    const double a = ((h & 1) ? 1.0 : -1.0) / static_cast<double>(h);
-                    s += a * (std::sin(static_cast<double>(h) * p1) + 0.85 * std::sin(static_cast<double>(h) * p2));
-                }
-                const double cut = std::clamp(0.06 + 0.42 * std::exp(-t * 7.5), 0.04, 0.65);
-                lp1 += (s - lp1) * cut;
-                lp2 += (lp1 - lp2) * cut;
-                buf[static_cast<size_t>(i)] = std::tanh(lp2 * 0.95);
             }
             return;
         }
@@ -1595,27 +1591,8 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
             return;
         }
 
-        case WaveTimbre::PwmPulse: {
-            const int maxH = std::min(15, std::max(1, static_cast<int>(maxHarmFreq / effF0)));
-            const double lfoRate = lockRateToLoop(0.85, loopLen);
-            for (int i = 0; i < len; ++i) {
-                const double t = static_cast<double>(i) / kSampleRate;
-                const double pw = 0.5 + 0.32 * std::sin(kTwoPi * lfoRate * t + phaseBias);
-                const double p = static_cast<double>(i) * w0;
-                double s = 0.0;
-                for (int h = 1; h <= maxH; ++h) {
-                    s += (std::sin(kPi * static_cast<double>(h) * pw) / static_cast<double>(h)) * std::sin(static_cast<double>(h) * p);
-                }
-                buf[static_cast<size_t>(i)] = s * 0.65;
-            }
-            return;
-        }
-
-        case WaveTimbre::SyncLead:
-        case WaveTimbre::SoftChirp:
         case WaveTimbre::SoftRez: {
             const int maxH = std::min(16, std::max(1, static_cast<int>(maxHarmFreq / effF0)));
-            const double res = (timbre == WaveTimbre::SoftRez) ? 2.4 : 1.8;
             double lp1 = 0.0, lp2 = 0.0;
             for (int i = 0; i < len; ++i) {
                 const double t = static_cast<double>(i) / kSampleRate;
@@ -1624,26 +1601,11 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
                 for (int h = 1; h <= maxH; ++h) {
                     s += (1.0 / static_cast<double>(h)) * std::sin(static_cast<double>(h) * p);
                 }
-                const double sweep = (timbre == WaveTimbre::SoftChirp)
-                    ? (0.08 + 0.55 * std::exp(-t * 12.0))
-                    : (0.12 + 0.38 * std::exp(-t * 3.5));
-                const double fb = std::clamp(lp2 * res, -1.8, 1.8);
+                const double sweep = 0.12 + 0.38 * std::exp(-t * 3.5);
+                const double fb = std::clamp(lp2 * 2.4, -1.8, 1.8);
                 lp1 += ((s - fb) - lp1) * sweep;
                 lp2 += (lp1 - lp2) * sweep;
                 buf[static_cast<size_t>(i)] = std::tanh(lp2 * 0.9);
-            }
-            return;
-        }
-
-        case WaveTimbre::DigitalBell: {
-            const double modRatio = (effF0 * 3.5 < maxHarmFreq) ? 3.5
-                                  : (effF0 * 2.0 < maxHarmFreq) ? 2.0 : 1.0;
-            const double headroom = std::clamp((maxHarmFreq - effF0 * (modRatio + 1.0)) / std::max(effF0 * (modRatio * 1.5 + 1.0), 1.0), 0.0, 1.0);
-            for (int i = 0; i < len; ++i) {
-                const double t = static_cast<double>(i) / kSampleRate;
-                const double p = static_cast<double>(i) * w0;
-                const double idx = 2.6 * headroom * std::exp(-t * 5.0);
-                buf[static_cast<size_t>(i)] = std::sin(p + idx * std::sin(p * modRatio)) * (0.4 + 0.6 * std::exp(-t * 2.5));
             }
             return;
         }
@@ -1682,25 +1644,6 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
             }
             return;
         }
-
-        case WaveTimbre::TriangleWave: {
-            const bool allowH3 = effF0 * 3.0 < maxHarmFreq;
-            const bool allowH5 = effF0 * 5.0 < maxHarmFreq;
-            for (int i = 0; i < len; ++i) {
-                const double p = static_cast<double>(i) * w0;
-                double s = std::sin(p);
-                if (allowH3) s -= std::sin(3.0 * p) / 9.0;
-                if (allowH5) s += std::sin(5.0 * p) / 25.0;
-                buf[static_cast<size_t>(i)] = 0.81 * s;
-            }
-            return;
-        }
-
-        case WaveTimbre::SineWave:
-            for (int i = 0; i < len; ++i) {
-                buf[static_cast<size_t>(i)] = 0.92 * std::sin(static_cast<double>(i) * w0);
-            }
-            return;
 
         case WaveTimbre::NoiseWind:
         case WaveTimbre::SfxSweep: {
@@ -1812,6 +1755,15 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
             return;
         }
 
+        // Every wave with one of these hints has a recipe
+        case WaveTimbre::OrganJazz:
+        case WaveTimbre::SynthBass:
+        case WaveTimbre::PwmPulse:
+        case WaveTimbre::SyncLead:
+        case WaveTimbre::SoftChirp:
+        case WaveTimbre::DigitalBell:
+        case WaveTimbre::TriangleWave:
+        case WaveTimbre::SineWave:
         case WaveTimbre::SilentNull:
             return;
     }
@@ -2070,7 +2022,7 @@ void Qs61SoundRom::setAllowSyncSynthesis(bool allow) {
 
 void Qs61SoundRom::resetAsyncQueues() {
     {
-        std::lock_guard<std::mutex> lock(queueMutex_);
+        std::unique_lock<std::mutex> lock(queueMutex_);
         workEpoch_.fetch_add(1u, std::memory_order_acq_rel);
         pendingHead_ = 0u;
         pendingTail_ = 0u;
@@ -2079,6 +2031,8 @@ void Qs61SoundRom::resetAsyncQueues() {
         inFlightKeys_.clear();
         readyKeys_.clear();
         readyCount_.store(0u, std::memory_order_release);
+        // A running job can still read the old SoundFont
+        doneCv_.wait(lock, [this]() { return activeWorkerJobs_ == 0; });
     }
     localPendingKeys_.clear();
     localCompleted_.clear();
@@ -2344,14 +2298,13 @@ void Qs61SoundRom::parseEpromEmbeddedHeaders(const uint8_t* eprom, size_t epromS
     for (const RawHeader& hdr : headers) {
         const Qs61WaveSpec* ovSpec = lookupQs61OverrideWave(hdr.name.c_str());
         const Qs61WaveSpec baseSpec = (ovSpec != nullptr) ? *ovSpec : lookupQs61Wave(hdr.grpId, hdr.waveIdx);
-        const bool isNylonHarp = (hdr.grpId == 3 && hdr.waveIdx == 4 && hdr.nv == 2);
-        const Qs61WaveSpec harpSpec = lookupQs61Wave(5, 13);
+        const std::vector<Qs61WaveSpec> layers = resolveQs61Layers(baseSpec);
 
         const int numDesc = hdr.nz * hdr.nv;
         for (int d = 0; d < numDesc; ++d) {
             const int zIdx = d / hdr.nv;
             const int vIdx = d % hdr.nv;
-            const Qs61WaveSpec& spec = (isNylonHarp && vIdx == 0) ? harpSpec : baseSpec;
+            const Qs61WaveSpec& spec = layers[std::min(static_cast<size_t>(vIdx), layers.size() - 1u)];
 
             const size_t p = hdr.descOff + static_cast<size_t>(d) * 12u;
             const uint16_t dw0 = readBe16(eprom, p + 0u);
@@ -2385,6 +2338,8 @@ void Qs61SoundRom::parseEpromEmbeddedHeaders(const uint8_t* eprom, size_t epromS
             info.name = trimCopy(hdr.name);
             info.timbre = isNull ? WaveTimbre::SilentNull : timbreFromHint(spec.timbreHint);
             info.rootMidi = static_cast<double>(root) + static_cast<double>(fine) / 256.0;
+            info.pitchOffset = spec.pitchOffset;
+            info.recipe = findWaveRecipe(spec.name);
             info.lpFine = lpFine;
             info.epromGain = epromGain;
             info.keyLo = keyLo;
@@ -2399,21 +2354,21 @@ void Qs61SoundRom::parseEpromEmbeddedHeaders(const uint8_t* eprom, size_t epromS
             info.softVelocity = (hdr.nv > 1 && vIdx == 0);
             info.variation = d;
 
-            if (useSf2 && !isNull) {
+            const double comp = (epromGain > 0u) ? std::clamp(kRefHwGain / hwGainLinear(epromGain), 0.7, 2.2) : 1.0;
+            info.sf2GainScale = static_cast<float>(comp);
+            if (useSf2 && !isNull && info.recipe == nullptr) {
                 const auto zones = selectSf2ZonesSafe(sf2_, spec.gmBank, spec.gmProgram, spec.isStereoRight);
                 const int midKey = (spec.drumNote >= 0)
                     ? static_cast<int>(spec.drumNote)
-                    : std::clamp((static_cast<int>(keyLo) + static_cast<int>(keyHi)) / 2, 0, 127);
-                const int vel = (hdr.nv == 1) ? 110 : ((vIdx == 0) ? 64 : 115);
-                if (const Sf2Zone* z = pickBestSf2Zone(zones, midKey, vel, spec.isStereoRight)) {
-                    const double comp = (epromGain > 0u)
-                        ? std::clamp(kRefHwGain / hwGainLinear(epromGain), 0.7, 2.2)
-                        : 1.0;
-                    info.hasSf2Zone = true;
+                    : (static_cast<int>(keyLo) + static_cast<int>(keyHi)) / 2 + static_cast<int>(std::lround(spec.pitchOffset));
+                if (const Sf2Zone* z = pickBestSf2Zone(zones, midKey, 110, spec.isStereoRight)) {
+                    const WaveEmitDesc desc = makeSf2EmitDesc(*z, hdr.grpId, hdr.waveIdx, spec, spec.drumNote, midKey, false, d);
+                    info.hasSf2Zone = desc.hasSf2Zone;
                     info.sf2NeedsOverride = true;
-                    info.sf2Zone = *z;
-                    info.sf2EffectiveRoot = computeSf2EffectiveRoot(*z, spec, spec.drumNote, midKey);
-                    info.sf2GainScale = static_cast<float>(static_cast<double>(sf2AttenuationToGain(z->attenuationCb, spec.gainDb)) * comp);
+                    info.sf2Zone = desc.sf2Zone;
+                    info.sf2EffectiveRoot = desc.sf2EffectiveRoot;
+                    info.sf2GainScale = static_cast<float>(desc.sf2GainScale * comp);
+                    info.shape = desc.shape;
                 }
             }
             registerZone(std::move(info));
@@ -2463,7 +2418,6 @@ void Qs61SoundRom::rebuildVirtualDirectory() {
         return a.addr < b.addr;
     });
 
-    const bool useSf2 = sf2_.isLoaded();
     std::unordered_map<uint32_t, std::vector<Sf2Zone>> sf2ZoneCache;
     auto getSf2Zones = [&](uint16_t bank, uint16_t program, bool stereoRight) -> const std::vector<Sf2Zone>& {
         const uint32_t ck = (static_cast<uint32_t>(bank) << 17)
@@ -2484,16 +2438,20 @@ void Qs61SoundRom::rebuildVirtualDirectory() {
         const bool drumOrRhythmSingleGrp = (grp.id == 24 || grp.id >= 48);
 
         std::vector<Qs61WaveSpec> specs;
+        std::vector<std::vector<WaveLayer>> waveLayers(static_cast<size_t>(grp.count));
         std::vector<uint8_t> fixed(static_cast<size_t>(grp.count), 0u);
         std::vector<uint32_t> desired(static_cast<size_t>(grp.count), kMinWaveWords);
         std::vector<WavePlan> probedPlans(static_cast<size_t>(grp.count));
-        std::vector<uint8_t> hasProbedPlan(static_cast<size_t>(grp.count), 0u);
         specs.reserve(static_cast<size_t>(grp.count));
 
         for (int w = 1; w <= grp.count; ++w) {
             const size_t wi = static_cast<size_t>(w - 1);
             const Qs61WaveSpec spec = lookupQs61Wave(grp.id, w);
             specs.push_back(spec);
+            for (const Qs61WaveSpec& layer : resolveQs61Layers(spec)) {
+                waveLayers[wi].push_back({ layer, findWaveRecipe(layer.name),
+                                           &getSf2Zones(layer.gmBank, layer.gmProgram, layer.isStereoRight) });
+            }
             const bool isOverride = overrideWaveIds.find(makeWaveId(grp.id, w)) != overrideWaveIds.end();
             const bool isSingle = isOverride || drumOrRhythmSingleGrp
                                || spec.drumNote >= 0 || spec.timbreHint == detail::kSilentNull;
@@ -2501,23 +2459,10 @@ void Qs61SoundRom::rebuildVirtualDirectory() {
                 fixed[wi] = 1u;
                 continue;
             }
-            if (useSf2) {
-                const auto& zList = getSf2Zones(spec.gmBank, spec.gmProgram, spec.isStereoRight);
-                if (buildSf2WavePlan(zList, grp.id, w, spec, false, 1024u, probedPlans[wi])) {
-                    desired[wi] = headerWordCount(static_cast<int>(probedPlans[wi].splits.size()), probedPlans[wi].numVelLayers);
-                    hasProbedPlan[wi] = 1u;
-                    continue;
-                }
+            if (!buildSf2WavePlan(waveLayers[wi], grp.id, w, false, 1024u, probedPlans[wi])) {
+                probedPlans[wi] = buildComputedWavePlan(waveLayers[wi], grp.id, w, false, 1024u);
             }
-            if (spec.isMultiKeyKit) {
-                desired[wi] = headerWordCount(static_cast<int>(kGmDrumKit24.size()), 1);
-                continue;
-            }
-            if (grp.id == 0 && w == 1) {
-                desired[wi] = headerWordCount(12, 1);
-                continue;
-            }
-            desired[wi] = isVelocitySwitchedName(spec.name) ? headerWordCount(8, 2) : headerWordCount(8, 1);
+            desired[wi] = headerWordCount(static_cast<int>(probedPlans[wi].splits.size()), probedPlans[wi].numVelLayers);
         }
 
         const std::vector<uint32_t> budgets = allocateGroupBudgets(desired, fixed, totalWords);
@@ -2529,18 +2474,13 @@ void Qs61SoundRom::rebuildVirtualDirectory() {
             const bool isSingle = (fixed[wi] != 0u);
             const uint32_t budget = budgets[wi];
 
-            WavePlan plan{};
-            bool builtSf2 = false;
-            if (hasProbedPlan[wi] != 0u && desired[wi] <= budget) {
-                plan = std::move(probedPlans[wi]);
-                builtSf2 = true;
-            }
-            if (!builtSf2 && useSf2 && spec.timbreHint != detail::kSilentNull) {
-                const auto& zList = getSf2Zones(spec.gmBank, spec.gmProgram, spec.isStereoRight);
-                builtSf2 = buildSf2WavePlan(zList, grp.id, w, spec, isSingle, budget, plan);
-            }
-            if (!builtSf2) {
-                plan = buildFallbackWavePlan(grp.id, w, spec, isSingle, budget);
+            const std::vector<WaveLayer>& layers = waveLayers[wi];
+
+            WavePlan plan = std::move(probedPlans[wi]);
+            if (isSingle || desired[wi] > budget) {
+                const bool isSampled = spec.timbreHint != detail::kSilentNull
+                                    && buildSf2WavePlan(layers, grp.id, w, isSingle, budget, plan);
+                if (!isSampled) plan = buildComputedWavePlan(layers, grp.id, w, isSingle, budget);
             }
 
             const int nz = static_cast<int>(plan.splits.size());
@@ -2579,6 +2519,8 @@ void Qs61SoundRom::rebuildVirtualDirectory() {
                     info.name = trimmedName;
                     info.timbre = desc.timbre;
                     info.rootMidi = desc.rootMidi;
+                    info.pitchOffset = desc.pitchOffset;
+                    info.recipe = desc.recipe;
                     info.keyLo = keyLo;
                     info.keyHi = keyHi;
                     info.maxUpSemitones = computeMaxUpSemitones(desc.rootMidi, keyHi, z == nz - 1);
@@ -2594,6 +2536,7 @@ void Qs61SoundRom::rebuildVirtualDirectory() {
                     info.sf2Zone = desc.sf2Zone;
                     info.sf2EffectiveRoot = desc.sf2EffectiveRoot;
                     info.sf2GainScale = desc.sf2GainScale;
+                    info.shape = desc.shape;
                     registerZone(std::move(info));
                 }
             }
@@ -2938,10 +2881,11 @@ Qs61SoundRom::SynthJob Qs61SoundRom::makeSynthJob(uint64_t key, uint32_t startAd
     job.key = key;
     if (zone != nullptr) {
         job.timbre = zone->timbre;
-        job.rootMidi = zone->rootMidi;
+        job.recipe = zone->recipe;
+        job.rootMidi = zone->rootMidi + zone->pitchOffset;
         const double clampedLo = (zone->keyLo == 0u) ? std::max(21.0, zone->rootMidi - 6.0) : static_cast<double>(zone->keyLo);
         const double clampedHi = (zone->keyHi >= 127u) ? std::min(108.0, std::max(96.0, zone->rootMidi + 4.0)) : static_cast<double>(zone->keyHi);
-        job.midKey = 0.5 * (clampedLo + clampedHi);
+        job.midKey = 0.5 * (clampedLo + clampedHi) + zone->pitchOffset;
         job.lpFine = zone->lpFine;
         job.epromGain = zone->epromGain;
         job.maxUpSemitones = zone->maxUpSemitones;
@@ -2953,6 +2897,13 @@ Qs61SoundRom::SynthJob Qs61SoundRom::makeSynthJob(uint64_t key, uint32_t startAd
         job.isEpromOverride = zone->isEpromOverride;
         job.softVelocity = zone->softVelocity;
         job.seed = zone->startAddr ^ (static_cast<uint32_t>(zone->variation) * 2654435761u);
+        job.sf2GainScale = zone->sf2GainScale;
+        if (sf2_.isLoaded() && zone->shape.isReshaped) {
+            job.sf2Samples = sf2_.sampleData();
+            job.sf2Zone = zone->sf2Zone;
+            job.shape = zone->shape;
+            job.sf2PitchScale = std::exp2((zone->rootMidi - zone->sf2EffectiveRoot) / 12.0);
+        }
         return job;
     }
     const uint32_t effLoop = (loopStart < endAddr) ? loopStart : startAddr;
@@ -3078,6 +3029,86 @@ WaveTimbre Qs61SoundRom::inferTimbreFromHint(uint32_t startAddr, bool isOneShot)
     return (startAddr & 0x200000u) ? WaveTimbre::PianoGrandR : WaveTimbre::SuperSaw;
 }
 
+ReshapedWave reshapeSf2Zone(const int16_t* samples, const Sf2Zone& zone, const Qs61WaveShape& shape) {
+    const double rate = zone.sampleRate;
+    const bool hasOwnLoop = isSf2Looping(zone, {});
+    std::vector<double> buf(samples + zone.start, samples + zone.end);
+    int loopStart = hasOwnLoop ? static_cast<int>(zone.loopStart - zone.start) : 0;
+    int loopLen = hasOwnLoop ? static_cast<int>(zone.loopEnd - zone.loopStart) : 0;
+
+    if (shape.toneHz > 0.0f) {
+        const double pole = std::exp(-kTwoPi * shape.toneHz / rate);
+        double state = 0.0;
+        for (double& x : buf) {
+            state = x + (state - x) * pole;
+            x = state;
+        }
+    }
+
+    const int available = static_cast<int>(buf.size());
+    const int searchLen = static_cast<int>(kLoopSearchSeconds * rate);
+    const int minLoopLen = std::min(static_cast<int>(shape.loopSeconds * rate), available / 4);
+    const int earliestStart = static_cast<int>(shape.earliestLoopStart * rate);
+    const int latestStart = std::min(static_cast<int>(shape.latestLoopStart * rate),
+                                     available - minLoopLen - searchLen - kLoopMatchWindow);
+    if (shape.loopSeconds > 0.0f && latestStart > 0) {
+        // High keys decay faster, so they loop earlier, as in the embedded headers
+        const int hop = searchLen / 2;
+        double loudest = 0.0;
+        loopStart = latestStart;
+        for (int at = 0; at < latestStart; at += hop) {
+            const double rms = computeWindowRms(buf, at, hop);
+            loudest = std::max(loudest, rms);
+            if (at >= earliestStart && rms < kLoopLevel * loudest) {
+                loopStart = at;
+                break;
+            }
+        }
+
+        // The best match is a whole number of periods
+        std::vector<double> match(static_cast<size_t>(searchLen));
+        std::vector<double> energy(static_cast<size_t>(searchLen), 1e-9);
+        for (int i = loopStart; i < loopStart + kLoopMatchWindow; ++i) {
+            const double* later = &buf[static_cast<size_t>(i + minLoopLen)];
+            for (size_t lag = 0; lag < match.size(); ++lag) {
+                match[lag] += buf[static_cast<size_t>(i)] * later[lag];
+                energy[lag] += later[lag] * later[lag];
+            }
+        }
+        std::transform(match.begin(), match.end(), energy.begin(), match.begin(),
+                       [](double cross, double e) { return cross / std::sqrt(e); });
+        loopLen = minLoopLen + static_cast<int>(std::max_element(match.begin(), match.end()) - match.begin());
+
+        // Cancel the decay inside the loop, then fade the end into the samples ahead of the loop
+        const double ratio = std::clamp(computeWindowRms(buf, loopStart, kLoopMatchWindow)
+            / std::max(computeWindowRms(buf, loopStart + loopLen, kLoopMatchWindow), 1e-9), 0.5, 4.0);
+        const int fadeLen = std::min(loopLen / 2, loopStart);
+        const double gainStep = std::pow(ratio, 1.0 / loopLen);
+        std::vector<double> loop(static_cast<size_t>(loopLen));
+        double gain = 1.0;
+        for (int i = 0; i < loopLen; ++i, gain *= gainStep) {
+            const double body = buf[static_cast<size_t>(loopStart + i)] * gain;
+            const int lead = std::max(loopStart + i - loopLen, 0);
+            const double ahead = buf[static_cast<size_t>(lead)] * gain / ratio;
+            const double mix = std::max(0.0, static_cast<double>(i - loopLen + fadeLen) / fadeLen);
+            loop[static_cast<size_t>(i)] = body + (ahead - body) * mix;
+        }
+        std::copy(loop.begin(), loop.end(), buf.begin() + loopStart);
+    }
+
+    if (loopLen > 0) {
+        buf.resize(static_cast<size_t>(loopStart + loopLen));
+    }
+    if (loopLen > 0 && shape.isPureLoop) {
+        buf.erase(buf.begin(), buf.begin() + loopStart);
+        loopStart = 0;
+        const auto zeroCrossing = std::adjacent_find(buf.begin(), buf.end(), [](double a, double b) { return a <= 0.0 && b > 0.0; });
+        std::rotate(buf.begin(), zeroCrossing, buf.end());
+    }
+
+    return { toPcm16(buf, zone.peak), loopStart, loopLen };
+}
+
 SynthWaveCacheEntry Qs61SoundRom::executeSynthJob(const SynthJob& job) {
     const uint32_t baseAddr = job.baseAddr;
     const uint32_t effLoop = (job.loopStart < job.endAddr) ? job.loopStart : baseAddr;
@@ -3115,6 +3146,33 @@ SynthWaveCacheEntry Qs61SoundRom::executeSynthJob(const SynthJob& job) {
         return entry;
     }
 
+    if (job.sf2Samples != nullptr) {
+        ReshapedWave wave = reshapeSf2Zone(job.sf2Samples, job.sf2Zone, job.shape);
+        entry.samples = std::move(wave.samples);
+        entry.loopStartOffset = wave.loopStart;
+        entry.loopLength = wave.loopLen;
+        entry.isOneShot = wave.loopLen == 0;
+        entry.overridePitchScale = job.sf2PitchScale;
+    }
+    if (job.recipe != nullptr) {
+        const RecipeLayout layout = layoutRecipe(*job.recipe, job.rootMidi);
+        entry.samples = renderRecipe(*job.recipe, layout, kMaxHarmCeilingHz / std::exp2(job.maxUpSemitones / 12.0), job.seed);
+        entry.loopStartOffset = layout.attackLen;
+        entry.loopLength = layout.loopLen;
+        entry.overridePitchScale = std::exp2((job.rootMidi - layout.soundingMidi) / 12.0);
+    }
+    if (job.sf2Samples != nullptr || job.recipe != nullptr) {
+        entry.length = static_cast<int>(entry.samples.size());
+        entry.hasPlaybackOverride = true;
+        entry.overrideLen = static_cast<uint32_t>(entry.length);
+        entry.overrideLoopStart = static_cast<uint32_t>(entry.loopStartOffset);
+        entry.overrideLoopEnd = entry.overrideLen;
+        entry.overrideIsOneShot = entry.loopLength == 0;
+        entry.overrideLoopPitchUndo = std::exp2(-static_cast<double>(job.lpFine) / (256.0 * 12.0));
+        entry.overrideGain = job.sf2GainScale;
+        return entry;
+    }
+
     // For fractional-period short EPROM loops (e.g. Flute:d05 0.5x, PwrH/MGtr2:d01 1.5x, TunePipeHi:d00 1.5x),
     // synthesize a longer integer-period playback override so pitch locks without +1200c/-700c snapping or clicks.
     const bool tonalShortLoop = !job.isOneShot && loopLength > 0 && loopLength < 2048
@@ -3124,12 +3182,12 @@ SynthWaveCacheEntry Qs61SoundRom::executeSynthJob(const SynthJob& job) {
     if (tonalShortLoop) {
         // Firmware adds signed lpFine/256 to 8.8 pitch once pos >= loopStart, so the loop's natural pitch is root - lpFine/256.
         const double loopMidi = job.rootMidi - static_cast<double>(job.lpFine) / 256.0;
-        const double loopRawPeriod = kSampleRate / std::clamp(midiToHz(loopMidi), 27.5, 6000.0);
+        const double loopRawPeriod = kSampleRate / std::clamp(midiToHz(loopMidi), kMinSynthHz, kMaxSynthHz);
         const int cyc = std::max(1, static_cast<int>(std::lround(static_cast<double>(loopLength) / loopRawPeriod)));
         const double snappedPeriod = static_cast<double>(loopLength) / static_cast<double>(cyc);
         const double errCents = std::fabs(1200.0 * std::log2(snappedPeriod / loopRawPeriod));
         if (errCents > 1.0) {
-            const double atkRawPeriod = kSampleRate / std::clamp(midiToHz(job.rootMidi), 27.5, 6000.0);
+            const double atkRawPeriod = kSampleRate / std::clamp(midiToHz(job.rootMidi), kMinSynthHz, kMaxSynthHz);
             const int targetCyc = std::max(1, static_cast<int>(std::ceil(2048.0 / atkRawPeriod)));
             const int ovLoopLen = std::clamp(
                 static_cast<int>(std::lround(static_cast<double>(targetCyc) * atkRawPeriod)), 16, 4096);
@@ -3169,12 +3227,12 @@ void Qs61SoundRom::synthesizeZone(std::vector<int16_t>& out, WaveTimbre timbre, 
         return;
     }
 
-    const double atkF0 = std::clamp(midiToHz(rootMidi), 27.5, 6000.0);
+    const double atkF0 = std::clamp(midiToHz(rootMidi), kMinSynthHz, kMaxSynthHz);
     const double atkPeriod = kSampleRate / atkF0;
     // Firmware 0x002FA5..0x002FEA adds signed dw1[15:8] (lpFine) to pitch once pos >= loopStart,
     // so the hardware loop section is recorded at rootMidi - lpFine/256 to cancel the jump.
     const double loopMidi = rootMidi - static_cast<double>(lpFine) / 256.0;
-    const double loopRawPeriod = kSampleRate / std::clamp(midiToHz(loopMidi), 27.5, 6000.0);
+    const double loopRawPeriod = kSampleRate / std::clamp(midiToHz(loopMidi), kMinSynthHz, kMaxSynthHz);
 
     const bool tonalShortLoop = !isOneShot && loopLen > 0 && loopLen < 2048
                              && timbre != WaveTimbre::HatBeatLoop
@@ -3201,7 +3259,7 @@ void Qs61SoundRom::synthesizeZone(std::vector<int16_t>& out, WaveTimbre timbre, 
                            loopLen, isOneShot, stereoRight, softVelocity, seed);
         applyDcBlocker(buf);
 
-        const double loopF0 = std::clamp(midiToHz(loopMidi), 27.5, 6000.0);
+        const double loopF0 = std::clamp(midiToHz(loopMidi), kMinSynthHz, kMaxSynthHz);
         std::vector<double> loopBuf(static_cast<size_t>(len), 0.0);
         renderTimbreBuffer(loopBuf, timbre, regMidi, pianoDecayRate, loopF0, maxHarmFreq,
                            loopLen, isOneShot, stereoRight, softVelocity, seed);

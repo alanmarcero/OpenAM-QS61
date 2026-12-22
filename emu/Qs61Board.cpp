@@ -12,6 +12,12 @@ constexpr double kSampleRate44k1 = 44100.0;
 constexpr double kWarmBootMs = 600.0;
 constexpr size_t kClockModeSramOff = 0x47CBu;
 
+// Output circuit on Alesis drawing 9-40-1387, sheet 3
+constexpr uint8_t kDacMuteBit = 0x02u; // P3 bit 1 drives SMUTE. Firmware 0x0068DD mutes to change effects.
+constexpr float kDacMuteStep = 1.0f / 1024.0f;
+constexpr float kCouplingCoeff = 5.0e-5f; // Two 47 uF coupling stages, about 0.4 Hz
+constexpr float kRolloffCoeff = 0.131f;   // 47.5k with 68 pF, then 1k with 5600 pF: -2.4 dB at 20 kHz
+
 constexpr uint8_t kLiveEditVersion = 1u;
 constexpr size_t kLiveEditHeaderSize = 8u;
 constexpr size_t kLcdDdramSize = 128u;
@@ -183,6 +189,9 @@ void Qs61Board::reset(bool preserveSram) {
     unknownIoWrites.clear();
     cycleRemainder_ = 0.0;
     fxFrameCycleBudget_ = 0.0;
+    dacGain_ = 1.0f;
+    outputPrev_.fill(0.0f);
+    outputDc_.fill(0.0f);
     lastLcdHintWriteCount_ = UINT64_MAX;
     if (romLoaded) {
         cpu.reset();
@@ -332,6 +341,9 @@ void Qs61Board::runMs(double ms) {
         if (fxFrameCycleBudget_ < 1.0) {
             fxAsic.tickAudioFrame();
             sgAsic.stepSilentFrame();
+            // The effects program runs here too, so its memory clears and its tails decay.
+            float discard[4];
+            fxAsic.processSampleSplit(0.0f, 0.0f, {}, discard[0], discard[1], discard[2], discard[3]);
         }
     }
 }
@@ -375,40 +387,26 @@ void Qs61Board::renderAudioMulti48k(float* mainL, float* mainR,
     updateLcdHintIfChanged();
 
     const double cyclesPerFrame = (kH8510PhiHz / nativeSampleRateHz()) * clockScale_;
+    const std::array<float*, 8> outputs{{ mainL, mainR, dryL, dryR, wetL, wetR, auxL, auxR }};
     const bool wantAux = (auxL != nullptr || auxR != nullptr);
 
     for (int f = 0; f < numFrames; ++f) {
         stepCpuForAudioFrame(cyclesPerFrame);
         fxAsic.tickAudioFrame();
-        float L = 0.0f, R = 0.0f, dL = 0.0f, dR = 0.0f, wL = 0.0f, wR = 0.0f, aL = 0.0f, aR = 0.0f;
-        sgAsic.renderSampleMulti(fxAsic, panel.masterVolume, L, R, dL, dR, wL, wR,
-                                 wantAux ? &aL : nullptr, wantAux ? &aR : nullptr);
-        if (mainL) mainL[f] = L;
-        if (mainR) mainR[f] = R;
-        if (dryL)  dryL[f] = dL;
-        if (dryR)  dryR[f] = dR;
-        if (wetL)  wetL[f] = wL;
-        if (wetR)  wetR[f] = wR;
-        if (auxL)  auxL[f] = aL;
-        if (auxR)  auxR[f] = aR;
-    }
-}
+        std::array<float, 8> frame{};
+        sgAsic.renderSampleMulti(fxAsic, panel.masterVolume,
+                                 frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
+                                 wantAux ? &frame[6] : nullptr, wantAux ? &frame[7] : nullptr);
 
-void Qs61Board::renderAudioInterleaved48k(float* outStereo, int numFrames) {
-    if (numFrames <= 0 || !outStereo) return;
-    if (!romLoaded) {
-        std::memset(outStereo, 0, sizeof(float) * static_cast<size_t>(numFrames) * 2);
-        return;
-    }
-
-    updateLcdHintIfChanged();
-
-    const double cyclesPerFrame = (kH8510PhiHz / nativeSampleRateHz()) * clockScale_;
-
-    for (int f = 0; f < numFrames; ++f) {
-        stepCpuForAudioFrame(cyclesPerFrame);
-        fxAsic.tickAudioFrame();
-        sgAsic.renderSample(fxAsic, panel.masterVolume, outStereo[f * 2], outStereo[f * 2 + 1]);
+        const float muteTarget = (periph.dr[3] & kDacMuteBit) != 0u ? 0.0f : 1.0f;
+        dacGain_ += std::clamp(muteTarget - dacGain_, -kDacMuteStep, kDacMuteStep);
+        for (size_t ch = 0; ch < frame.size(); ++ch) {
+            const float sample = frame[ch] * dacGain_;
+            const float rolledOff = sample + (outputPrev_[ch] - sample) * kRolloffCoeff;
+            outputPrev_[ch] = sample;
+            outputDc_[ch] += (rolledOff - outputDc_[ch]) * kCouplingCoeff;
+            if (outputs[ch]) outputs[ch][f] = rolledOff - outputDc_[ch];
+        }
     }
 }
 

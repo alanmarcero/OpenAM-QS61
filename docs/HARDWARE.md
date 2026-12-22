@@ -88,8 +88,12 @@ Voice index `0..63` is selected via `0x00FFA3`; command byte is written to `0x00
 | `0x22` / `0x60` | W | 16-bit / 24-bit | 1-pole LPF cutoff target (`0x22`) and immediate value (`0x60`); $a_1 = \text{reg} / 65536$. |
 | `0x23` / `0x61` / `0xE1` | W / W / R | 16-bit / 24-bit | Linear amplitude target (`0x23`), immediate value (`0x61`), and live readback (`0xE1`, used for voice stealing). |
 | `0x42` / `0xE2` | W / R | 8-bit (`A5`) | Stereo pan (`bits 6:4`, 7-position `0`=Left .. `3`=Center .. `6`=Right) and amp/filter ramp rate (`bits 1:0`, `01` = fast voice-steal fade). |
-| `0x43` | W | 8-bit (`A5`) | FX bus send level (`0x00`..`0xFF`). |
+| `0x43` | W | 8-bit (`A5`) | FX bus send level (`0x00`..`0xFF`), 3 dB per tenth of the range (see below). |
 | `0x63` | W | 24-bit | Voice clear / mute. |
+
+- **Interpolation:** linear. The service manual (section 2.32A) says that the chip fetches the requested sample and the next one.
+- **Filter:** the cutoff table at `0x010FE0` fits a one-pole low-pass with $a_1 = e^{-2\pi f / 48000}$ and $f = 20.8\text{ kHz} \cdot (n / 128)^5$. It has no resonance.
+- **FX send law (inferred):** the firmware writes the Effect Level to `0x43` on a linear scale (`level * 0x294 >> 8`), but converts the volume with a table (`0x0043B2`) that steps 3 dB per 10 levels. The pan table at `0x0043CF` lowers the send to 230/255 at hard pan, where a voice is 3 dB louder. Both fit a chip that turns the register into gain at 3 dB per tenth of its range.
 
 ## 8. 16 MB Sound ROM Directory Format
 
@@ -109,9 +113,107 @@ Each waveform header occupies `8 + ((numKeyZones + 1) >> 1) + 6 * numKeyZones * 
   - `+4`: `(softAttackFlag << 15) | (endAddr[22:16] << 8) | (negLoopFlag << 7) | startAddr[22:16]` (`bit 7` = subtract `loopOffset` from `startAddr` when set, `0x002EBD..0x002ED5`)
   - `+5`: `startAddr[15:0]`
 
+### Pitch of the waves
+
+About 100 waves do not sound at the root key in their header. The factory presets transpose them back, which shows how far off each one is. Clavinet, StudioBass and the filter-sweep synth waves (`AcidSweep`, `Chirp Rez`, `Uni Rez`) sound an octave low, the Flute an octave high, and the Whistle two octaves high. `pitchOffset` in `emu/Qs61WaveMap.h` lists the values.
+
+### Attack and loop lengths
+
+The embedded headers show how the ROM stores instruments that die away: a short attack, then a short loop at a constant level. The program's amplitude envelope supplies the decay.
+
+| Wave | Attack before the loop | Loop |
+|---|---|---|
+| `GrndPianoR` | 0.7 to 1.7 s | 0.43 to 0.62 s |
+| `FMTub/Null` | 0.22 to 0.38 s | 2 to 4 cycles |
+| `NylonGuitr` | 0.23 s in the low zones, 0.006 s in the top zone | 1 to 12 cycles |
+| `PwrH/MGtr2`, soft layer | 0.15 s in the low zones, 0.01 s in the top zone | 1 cycle |
+| `Harp` | 0.07 to 0.10 s | 1 cycle |
+
+### Velocity stacks
+
+A wave can hold up to three velocity layers, and most stacks reuse other waves of the ROM. In an `A/B` name, `A` plays when the key is struck hard. The embedded headers split two layers at `0x58`, `0x60` or `0x68`.
+
 ## 9. Alesis FX ASIC (`0x00FFB0..0x00FFBF`)
 
-- `0xFFB0..0xFFB3`: 32-bit DSP microcode/parameter word latch.
-- `0xFFB4`: 128-step instruction address (`0..127`); writing commits the latched word.
-- `0xFFB7` / `0xFFBB`: Frame-sync handshake; firmware clears `0xFFB7` and polls `0xFFBB` bit 0 until the next audio frame toggles it. `0xFFBB` bit 4 is the write-busy flag (`0` = ready).
-- `0xFFBC`: Output mute/enable control during algorithm transitions.
+The chip runs a 128-step program once per 48 kHz sample. The firmware builds that program for each effects configuration and uploads it, so the emulator executes the microcode and has no effect algorithms of its own. The later Alesis AL3201 uses the same instruction format, and its data sheet (DS3201) describes the arithmetic and the LFOs.
+
+### Registers
+
+- `0xFFB0..0xFFB3`: latch for one 32-bit microcode word.
+- `0xFFB4`: step address (`0..127`). A write commits the latched word.
+- `0xFFB7` / `0xFFBB`: frame-sync handshake. The firmware clears `0xFFB7` and polls `0xFFBB` bit 0 until the next audio frame toggles it. `0xFFBB` bit 4 is the write-busy flag (`0` = ready).
+- `0xFFB8`, `0xFFB9`, `0xFFBA`: LFO register address, low byte and high byte. The high nibble of the address holds the run bits of the four LFOs.
+- `0xFFBC`: bit 6 = run. While bit 0 is low, the chip stores `0xFFBE:0xFFBD` at the address in step 0, which is how the firmware clears the memory.
+
+### Instruction word
+
+For the bytes `b3 b2 b1 b0`, which the firmware writes to `0xFFB2`, `0xFFB3`, `0xFFB0` and `0xFFB1`:
+
+- **Opcode:** `b3` bits 7:4. Bit 3 = write, bit 2 = negative coefficient.
+- **Address `a`:** 18 bits, `b3[1:0]`, `b0`, `b1` from high to low. It covers a 256K x 16 DRAM.
+- **Coefficient `c`:** `b2 / 256`.
+
+`d` is the accumulator on a write (which also stores it at `a`), else the memory word at `a`. `T` and `S` are two latches.
+
+| Opcode | Accumulator | Latches |
+|---|---|---|
+| `0` | `c*d` | |
+| `1` | `ACC + c*d` | |
+| `3` | `T + c*d` | |
+| `4` | `S + c*d` | |
+| `5` | `ACC + c*d` | `S = d` |
+| `7` | `T + c*d` | `S = d` |
+| `8` | `c*d` | `T = d` |
+| `9` | `ACC + c*d` | `T = d` |
+| `B` | `d + c*d` | `T = d` |
+| `C` | `S + c*d` | `T = d` |
+| `D` | `ACC + c*d` | `T = d`, `S = d` |
+| `F` | `k*d`, plus `ACC` if bit `0x80` is set | |
+
+- The firmware never uses the opcodes `2`, `6`, `A` and `E`. `0x10000000` is a no-op.
+- The accumulator saturates at full scale and then sets the overflow flag, which the firmware reads for its clip indicator.
+- Opcode `F` reads at an address that an LFO moves. The coefficient bits select the LFO (`2:1`), sine or cosine (`0`), complement the whole part of the offset (`0x10`), use `255 - k` (`0x20`), or use the crossfade as the coefficient without moving the address (`0x40`). `k` is the fractional part of the offset.
+
+### Memory and audio ports
+
+- Addresses `0..7` are ports. Reads give the dry main left and right, the aux pair and FX sends 1 to 4. Writes to `0..3` go to the main and aux DACs.
+- The rest of the memory rotates by one word per sample, so a word written at `A` in sample `n` comes back at `A + d` in sample `n + d`.
+- Memory words keep 12 significant bits: the RAM test at `0x01B0B0` masks the rest.
+- Rounding toward minus infinity is inferred. The Soft overdrive program (`0x019AE1`) adds a constant that cancels the offset which that rounding leaves.
+
+### LFOs
+
+Each LFO has a speed register `F` and a depth register `A`. The offset swings by `A / 8` samples to each side. One turn takes `2*pi*2^18 / F` samples as a sine, `2^21 / F` as a triangle, and `2^20 / F` as the ramp of a pitch shifter.
+
+The pitch-shift amount follows the data sheet, which gives 0.52 cent per unit of the detune parameter. The manual says 1 cent. Six factory programs use it, and the difference is unresolved.
+
+### Configurations
+
+| Configuration | Builder | Factory programs |
+|---|---|---|
+| `1 REVERB` | `0x01659D` | 32 |
+| `2 REVRBS` | `0x017D58` | 0 |
+| `LEZLIE+REVERB` | `0x0185F8` | 6 |
+| `1 REVERB + EQ` | `0x018C1A` | 434 |
+| `OVERDRIVE+LZLY` | `0x0193B6` | 40 |
+
+A configuration change (`0x0068AE..0x006907`) mutes the DAC through Port 3 bit 1, clears the memory, uploads the new program and unmutes. That is the short gap between two programs with different configurations.
+
+## 10. Output Circuit
+
+From Alesis drawing 9-40-1387, sheet 3: the DAC ramps its output over 1024 samples when the mute pin changes. After it come two 47 uF coupling stages (about 0.4 Hz) and two RC low-pass stages, which take 2.4 dB off at 20 kHz.
+
+## 11. Stand-Ins for the Sound ROM
+
+Without a 16 MB Sound ROM the emulator has no original samples. An exact match needs that ROM. The parts below come from the firmware, the service documents and the factory presets, except where the text says that they are estimates.
+
+1. **Computed waves (`emu/WaveRecipes.cpp`):** oscillator, filter-sweep, drawbar, digital and noise waves. The shapes of the sine, saw, pulse, triangle and drawbar waves follow from their definitions. The filter settings, sync ratios and spectra of the digital waves (`Cognitive`, `Additive`, `Digital`, `Science`, `Inharmonc`) are estimates from the names and from how the presets use them.
+2. **SoundFont instruments:** every acoustic instrument, if a `.sf2` bank is loaded.
+   - Struck and plucked instruments get the attack and loop lengths of the embedded headers, as in section 8. Every piano zone loops from 1.1 s, the mean of the `GrndPianoR` headers.
+   - Waves named `...Wave`, and `Percus Wav`, are loops without an attack.
+   - The guitar harmonics of FluidR3 sound two octaves above the key, so the loader lowers them.
+   - The dark, soft and medium variants are the same sample through a one-pole low-pass. The cutoffs are estimates.
+   - Each preset is levelled so that its loudest zone peaks at 0.9.
+3. **Built-in synthesizer (`emu/VirtualSoundRom.cpp`):** the same instruments without a SoundFont.
+
+The members of the velocity stacks come from the headers, the manual and the names. Their order inside a numbered series, such as `Velo Saw 1` to `Velo Saw 6`, is an estimate.
