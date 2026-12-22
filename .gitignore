@@ -24,6 +24,7 @@ Thumbs.db
 *.SROM
 *.zip
 *.syx
+!presets/Alan_M_*.syx
 *.wav
 *.sf2
 *.SF2

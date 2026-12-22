@@ -86,6 +86,12 @@ if(QS61_BUILD_PLUGIN)
         endif()
     endif()
 
+    juce_add_binary_data(Qs61PresetData
+        HEADER_NAME "Qs61PresetData.h"
+        NAMESPACE qs61presets
+        SOURCES presets/Alan_M_QS61_Bank_A.syx)
+    set_target_properties(Qs61PresetData PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
     juce_add_plugin(AlesisQS61
         PRODUCT_NAME "OpenAM-QS61"
         COMPANY_NAME "Alan Marcero"
@@ -123,6 +129,7 @@ if(QS61_BUILD_PLUGIN)
     target_link_libraries(AlesisQS61
         PRIVATE
             qs61_core
+            Qs61PresetData
             juce::juce_audio_utils
             juce::juce_gui_extra
         PUBLIC
@@ -149,6 +156,7 @@ if(QS61_BUILD_PLUGIN)
             JUCE_MODAL_LOOPS_PERMITTED=1)
         target_link_libraries(AlesisQS61Shot PRIVATE
             qs61_core
+            Qs61PresetData
             juce::juce_audio_utils
             juce::juce_audio_processors
             juce::juce_gui_extra
