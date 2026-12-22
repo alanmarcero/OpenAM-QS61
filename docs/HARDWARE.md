@@ -207,13 +207,31 @@ From Alesis drawing 9-40-1387, sheet 3: the DAC ramps its output over 1024 sampl
 
 Without a 16 MB Sound ROM the emulator has no original samples. An exact match needs that ROM. The parts below come from the firmware, the service documents and the factory presets, except where the text says that they are estimates.
 
-1. **Computed waves (`emu/WaveRecipes.cpp`):** oscillator, filter-sweep, drawbar, digital and noise waves. The shapes of the sine, saw, pulse, triangle and drawbar waves follow from their definitions. The filter settings, sync ratios and spectra of the digital waves (`Cognitive`, `Additive`, `Digital`, `Science`, `Inharmonc`) are estimates from the names and from how the presets use them.
+1. **Computed waves (`emu/WaveRecipes.cpp`):** oscillator, filter-sweep, drawbar, FM piano, digital and noise waves. The shapes of the sine, saw, pulse, triangle and drawbar waves follow from their definitions. Recordings of a QS8 set the waves in the table below. The other filter settings, the sync ratios and the spectra of the digital waves (`Cognitive`, `Additive`, `Digital`, `Science`, `Inharmonc`) are estimates from the names and from how the presets use them.
 2. **SoundFont instruments:** every acoustic instrument, if a `.sf2` bank is loaded.
    - Struck and plucked instruments get the attack and loop lengths of the embedded headers, as in section 8. Every piano zone loops from 1.1 s, the mean of the `GrndPianoR` headers.
    - Waves named `...Wave`, and `Percus Wav`, are loops without an attack.
    - The guitar harmonics of FluidR3 sound two octaves above the key, so the loader lowers them.
-   - The dark, soft and medium variants are the same sample through a one-pole low-pass. The cutoffs are estimates.
+   - The dark, soft and medium variants, except in the choir, are the same sample through a one-pole low-pass. The cutoffs are estimates.
    - Each preset is levelled so that its loudest zone peaks at 0.9.
 3. **Built-in synthesizer (`emu/VirtualSoundRom.cpp`):** the same instruments without a SoundFont.
 
-The members of the velocity stacks come from the headers, the manual and the names. Their order inside a numbered series, such as `Velo Saw 1` to `Velo Saw 6`, is an estimate.
+The members of the velocity stacks come from the headers, the manual and the names. Their order inside a numbered series, such as `Velo Saw 1` to `Velo Saw 6`, is an estimate, except for `VeloAcid 3`.
+
+### Fit to QS8 recordings
+
+The QS8 has the Sound ROM and the factory programs of the QS6.1. The [SynthMania QS8 page](https://synthmania.com/qs8.htm) has recordings of these programs. The emulator played the same notes as 24 of them, and the level differences per harmonic and per third octave set the values below. This repository contains no audio from the recordings.
+
+| Waves | Values | Programs |
+|---|---|---|
+| `J Pad`, `M Pad`, `X Pad` | Filter slope and cutoff | SE Flange, SuperNova, Brassy 5th, Trilogy Ld, Outland, Kalimpanad |
+| `AcidSweep1` to `AcidSweep4`, `TranceBas2` | Cutoff, resonance, sweep depth and sweep time | AbdnsTriad, Filter Wow, Funky Acid, DeutschBas |
+| `HiPassSaw1`, `HiPassSaw2` | Cutoff and resonance | MellowGold |
+| `60's Combo`, `HollowWave`, `FM Piano` | Partial levels | Surf Organ, SftPipeOrg, FM E Piano |
+| All drawbar waves | 16' drawbar 6 dB below the others | 3Draw Rock, ABCDrawbar |
+| `StringEnsm`, `Positive` | Treble level | LushStrngs, SftPipeOrg |
+| `Soft Ahhs`, `Ahhs Wave` | Breath noise | Ahh Choir |
+
+These settings are estimates from the measured waves: `AcidSweep5`, `TranceBas1`, `Uni Rez`, the other swept basses, `HiPassSaw3`, `HiPassSaw4`, `FM Tines` and `Soft Tines`.
+
+Over 19 of the programs, the mean difference per third octave is 3.8 dB from 60 Hz to 16 kHz, and 2.3 dB above 2 kHz.

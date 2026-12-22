@@ -1326,11 +1326,13 @@ inline constexpr const Qs61WaveSpec* kOverrideWaves[] = {
 };
 static_assert(arraySize(kOverrideWaves) == 21u, "QS6.1 EPROM has 21 override waves");
 
-// Darker variants that share the SoundFont sample of another wave. The cutoffs are estimates.
-struct ToneVariant { const char* nameTag; float cutoffHz; };
+// Tone changes to the SoundFont sample that stands in for a wave.
+// QS8 recordings set the values of StringEnsm, Positive and the choir waves. The darker variants are estimates.
+struct ToneVariant { const char* nameTag; float cornerHz; float trebleGain = 0.0f; float breath = 0.0f; };
 inline constexpr ToneVariant kToneVariants[] = {
-    { "Dark", 1800.0f }, { "Drk", 1800.0f }, { "Soft", 900.0f }, { "Sft", 900.0f }, { "Marimba Sf", 900.0f },
+    { "Dark", 1800.0f }, { "Drk", 1800.0f }, { "SoftPiano", 900.0f }, { "Soft Roads", 900.0f }, { "Sft", 900.0f }, { "Marimba Sf", 900.0f },
     { "DulcimerMd", 1800.0f }, { "DulcimerSf", 900.0f }, { "PanPipe Md", 1800.0f }, { "PanPipe Sf", 900.0f },
+    { "StringEnsm", 9000.0f, 7.0f }, { "Positive", 1500.0f }, { "Soft Ahhs", 0.0f, 0.0f, 0.6f }, { "Ahhs Wave", 0.0f, 0.0f, 0.6f },
 };
 
 // Velocity-switched waves, softest layer first. In an "A/B" name, A is the loud layer.
@@ -1390,7 +1392,7 @@ inline constexpr WaveStack kWaveStacks[] = {
     { "Velo Pad 3", { "X Pad", "M Pad" } },
     { "VeloAcid 1", { "AcidSweep2", "AcidSweep1" } },
     { "VeloAcid 2", { "AcidSweep3", "AcidSweep2" } },
-    { "VeloAcid 3", { "AcidSweep4", "AcidSweep3" } },
+    { "VeloAcid 3", { "AcidSweep3", "AcidSweep4" } },
     { "VeloAcid 4", { "AcidSweep5", "AcidSweep4" } },
     { "Chirp RezV", { "Chirp Rez1", "Chirp Rez2" } },
     { "QuackRezV1", { "Quack Rez1", "Quack Rez2" } },
@@ -1597,7 +1599,9 @@ struct Qs61WaveShape {
     float loopSeconds = 0.0f;       // Shortest static loop that replaces the recorded decay, 0 = none
     float earliestLoopStart = 0.0f; // Seconds
     float latestLoopStart = 0.0f;
-    float toneHz = 0.0f;            // One-pole low-pass for the darker variants, 0 = none
+    float toneHz = 0.0f;            // Corner of a one-pole filter, 0 = none
+    float trebleGain = 0.0f;        // Gain above that corner, so 0 is a low-pass
+    float breath = 0.0f;            // Added noise relative to the loudness of the wave
     bool isPureLoop = false;        // The wave has no attack
     bool isReshaped = false;
 };
@@ -1618,9 +1622,11 @@ inline Qs61WaveShape lookupQs61WaveShape(const Qs61WaveSpec& spec) noexcept {
         std::begin(detail::kToneVariants), std::end(detail::kToneVariants),
         [&](const detail::ToneVariant& v) { return std::strstr(spec.name, v.nameTag) != nullptr; });
     if (variant != std::end(detail::kToneVariants)) {
-        shape.toneHz = variant->cutoffHz;
+        shape.toneHz = variant->cornerHz;
+        shape.trebleGain = variant->trebleGain;
+        shape.breath = variant->breath;
     }
-    shape.isReshaped = isDecaying || shape.isPureLoop || shape.toneHz > 0.0f;
+    shape.isReshaped = isDecaying || shape.isPureLoop || variant != std::end(detail::kToneVariants);
     return shape;
 }
 

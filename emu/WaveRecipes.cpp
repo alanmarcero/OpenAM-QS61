@@ -17,13 +17,15 @@ constexpr int kMovingLoopLen = 65536; // long enough for slow beating, inharmoni
 constexpr int kSweepBlock = 64;
 constexpr double kSilentPower = 1e-14;
 constexpr double kCutoffKeyTrack = 2.0 / 3.0;
+constexpr double kSubDrawbarLevel = 0.5; // 16' against the other drawbars, from QS8 recordings
 
 using S = RecipeSource;
 using F = RecipeFilter;
 
 struct FixedPartial { float ratio; float level; };
 
-// No public record of the digital waves exists. These spectra are estimates from their names and presets.
+// No public record of the digital waves exists, so sets 0 to 13 are estimates from their names and presets.
+// Sets 14 to 16 follow the partial levels in QS8 recordings.
 constexpr FixedPartial kPartialSets[][10] = {
     { {1, .6f}, {2, .9f}, {3, 1.f}, {4, .7f}, {5, .3f}, {6, .2f}, {9, .35f}, {10, .5f}, {11, .35f}, {12, .15f} },           // 0 Cognitive
     { {1, 1.f}, {4, .55f}, {7, .3f}, {10, .2f}, {13, .12f}, {16, .08f} },                                                  // 1 Additive 1
@@ -39,8 +41,13 @@ constexpr FixedPartial kPartialSets[][10] = {
     { {1, 1.f}, {1.51f, .6f}, {2.43f, .7f}, {3.17f, .5f}, {4.26f, .55f}, {5.11f, .4f}, {6.73f, .35f}, {8.21f, .25f}, {10.6f, .15f} }, // 11 Metal Wave
     { {1, 1.f}, {2.76f, .6f}, {5.4f, .4f}, {8.93f, .25f}, {13.34f, .12f} },                                                // 12 Inharmonc1
     { {.5f, .35f}, {1, 1.f}, {1.19f, .6f}, {1.5f, .4f}, {2, .7f}, {2.51f, .3f}, {2.67f, .25f}, {3.01f, .3f}, {4.17f, .25f}, {5.43f, .15f} }, // 13 Inharmonc2
+    { {1, 1.f}, {3, .1f}, {4, .22f} },                                                                                     // 14 HollowWave
+    { {1, 1.f}, {2, .7f}, {4, .7f}, {8, .7f}, {16, .65f}, {32, .6f}, {64, .5f} },                                          // 15 60's Combo
+    { {1, 1.f}, {2, .5f}, {3, .3f}, {4, .35f}, {5, .25f}, {6, .13f}, {8, .2f}, {13, .35f}, {15, .4f}, {26, .15f} },        // 16 FM Piano
 };
 
+// QS8 recordings set the filters of J Pad, M Pad, X Pad, AcidSweep1 to 4, TranceBas2, HiPassSaw1 and HiPassSaw2.
+// The other filter settings are estimates.
 constexpr WaveRecipe kRecipes[] = {
     // Organ, with bit 0 of the mask for the 16' drawbar
     { "FullDrwbr1", S::Drawbars, 0x1FF },
@@ -57,42 +64,47 @@ constexpr WaveRecipe kRecipes[] = {
     { "1 3/5' bar", S::Drawbars, 0x040 },
     { "1 1/3' bar", S::Drawbars, 0x080 },
     { "1' Drawbar", S::Drawbars, 0x100 },
-    { "HollowWave", S::Triangle },
-    { "60's Combo", S::Octaves, 3.0f, 0.0f, F::TwoPole, 12.0f },
+    { "HollowWave", S::Partials, 14.0f },
+    { "60's Combo", S::Partials, 15.0f },
+
+    // FM electric piano
+    { "FM Piano", S::Partials, 16.0f },
+    { "FM Tines", S::Partials, 16.0f },
+    { "Soft Tines", S::Partials, 16.0f, 0.0f, F::OnePole, 4.0f },
 
     // Synth
-    { "J Pad", S::Saw, 0.0f, 14.0f, F::Ladder, 20.0f, 0.1f },
-    { "M Pad", S::Saw, 0.0f, 10.0f, F::Ladder, 12.0f, 0.15f },
-    { "X Pad", S::Pulse, 0.4f, 12.0f, F::Ladder, 6.0f, 0.1f },
-    { "AcidSweep1", S::Saw, 0.0f, 0.0f, F::Ladder, 4.0f, 0.85f, 2.7f, 0.35f },
-    { "AcidSweep2", S::Pulse, 0.5f, 0.0f, F::Ladder, 4.0f, 0.8f, 2.5f, 0.3f },
-    { "AcidSweep3", S::Saw, 0.0f, 0.0f, F::Ladder, 3.0f, 0.9f, 3.5f, 0.8f },
-    { "AcidSweep4", S::Saw, 0.0f, 0.0f, F::Ladder, 6.0f, 0.75f, 2.0f, 0.25f },
-    { "AcidSweep5", S::Saw, 0.0f, 0.0f, F::Ladder, 3.0f, 0.45f, 1.5f, 0.3f },
+    { "J Pad", S::Saw, 0.0f, 14.0f, F::OnePole, 16.0f },
+    { "M Pad", S::Saw, 0.0f, 10.0f, F::TwoPole, 48.0f, 0.3f },
+    { "X Pad", S::Pulse, 0.4f, 12.0f, F::OnePole, 20.0f },
+    { "AcidSweep1", S::Saw, 0.0f, 0.0f, F::Ladder, 3.2f, 0.4f, 5.6f, 0.27f },
+    { "AcidSweep2", S::Saw, 0.0f, 0.0f, F::Ladder, 3.2f, 0.4f, 5.6f, 0.27f },
+    { "AcidSweep3", S::Saw, 0.0f, 0.0f, F::Ladder, 2.6f, 0.55f, 3.8f, 0.9f },
+    { "AcidSweep4", S::Saw, 0.0f, 0.0f, F::Ladder, 2.4f, 0.6f, 6.3f, 0.6f },
+    { "AcidSweep5", S::Saw, 0.0f, 0.0f, F::Ladder, 3.0f, 0.45f, 4.0f, 0.5f },
     { "Chirp Rez1", S::Saw, 0.0f, 0.0f, F::Ladder, 4.0f, 0.8f, 4.0f, 0.12f },
     { "Chirp Rez2", S::Saw, 0.0f, 0.0f, F::Ladder, 7.0f, 0.85f, 3.5f, 0.1f },
     { "Quack Rez1", S::Saw, 0.0f, 0.0f, F::Ladder, 8.0f, 0.8f, -2.5f, 0.12f },
     { "Quack Rez2", S::Pulse, 0.5f, 0.0f, F::Ladder, 6.0f, 0.8f, -2.5f, 0.12f },
     { "Quack Rez3", S::Saw, 0.0f, 0.0f, F::Ladder, 12.0f, 0.8f, -3.0f, 0.1f },
     { "Quack Rez4", S::Saw, 0.0f, 0.0f, F::TwoPole, 9.0f, 0.85f, -2.5f, 0.15f },
-    { "Uni Rez 1", S::Saw, 0.0f, 24.0f, F::Ladder, 10.0f, 0.6f, 1.5f, 0.3f },
-    { "Uni Rez 2", S::Saw, 0.0f, 24.0f, F::Ladder, 6.0f, 0.6f, 1.5f, 0.3f },
-    { "Uni Rez 3", S::Saw, 0.0f, 24.0f, F::Ladder, 3.5f, 0.6f, 1.5f, 0.3f },
+    { "Uni Rez 1", S::Saw, 0.0f, 24.0f, F::Ladder, 5.0f, 0.6f, 3.9f, 0.5f },
+    { "Uni Rez 2", S::Saw, 0.0f, 24.0f, F::Ladder, 3.0f, 0.6f, 3.9f, 0.5f },
+    { "Uni Rez 3", S::Saw, 0.0f, 24.0f, F::Ladder, 1.75f, 0.6f, 3.9f, 0.5f },
     { "AnalogSqr1", S::Pulse, 0.5f, 9.0f, F::Ladder, 16.0f, 0.1f },
     { "AnalogSqr2", S::Pulse, 0.5f, 9.0f, F::Ladder, 7.0f, 0.1f },
     { "SyncLead 1", S::Sync, 2.6f, 0.0f, F::Ladder, 24.0f, 0.1f },
     { "SyncLead 2", S::Sync, 3.7f, 0.0f, F::Ladder, 24.0f, 0.1f },
-    { "Seq Bass", S::Saw, 0.0f, 0.0f, F::Ladder, 4.0f, 0.6f, 2.5f, 0.12f },
-    { "FatSynBass", S::Saw, 0.0f, 12.0f, F::Ladder, 5.0f, 0.35f, 2.0f, 0.25f },
-    { "TranceBas1", S::Saw, 0.0f, 0.0f, F::Ladder, 5.0f, 0.7f, 2.5f, 0.15f },
-    { "TranceBas2", S::Pulse, 0.5f, 0.0f, F::Ladder, 4.0f, 0.6f, 2.2f, 0.2f },
-    { "FunkSynBs1", S::Pulse, 0.35f, 0.0f, F::Ladder, 4.0f, 0.75f, 3.0f, 0.15f },
-    { "FunkSynBs2", S::Saw, 0.0f, 0.0f, F::Ladder, 3.5f, 0.7f, 3.0f, 0.12f },
-    { "FunkSynBs3", S::Pulse, 0.5f, 0.0f, F::Ladder, 5.0f, 0.5f, 2.0f, 0.1f },
-    { "FilterBass", S::Saw, 0.0f, 0.0f, F::Ladder, 3.5f, 0.55f, 3.0f, 0.3f },
+    { "Seq Bass", S::Saw, 0.0f, 0.0f, F::Ladder, 2.0f, 0.6f, 4.9f, 0.2f },
+    { "FatSynBass", S::Saw, 0.0f, 12.0f, F::Ladder, 2.5f, 0.35f, 4.4f, 0.43f },
+    { "TranceBas1", S::Saw, 0.0f, 0.0f, F::Ladder, 2.0f, 0.6f, 4.5f, 0.4f },
+    { "TranceBas2", S::Saw, 0.0f, 0.0f, F::Ladder, 1.2f, 0.6f, 5.1f, 0.53f },
+    { "FunkSynBs1", S::Pulse, 0.35f, 0.0f, F::Ladder, 2.0f, 0.6f, 5.4f, 0.26f },
+    { "FunkSynBs2", S::Saw, 0.0f, 0.0f, F::Ladder, 1.75f, 0.6f, 5.4f, 0.2f },
+    { "FunkSynBs3", S::Pulse, 0.5f, 0.0f, F::Ladder, 2.5f, 0.5f, 4.4f, 0.17f },
+    { "FilterBass", S::Saw, 0.0f, 0.0f, F::Ladder, 1.75f, 0.55f, 5.4f, 0.5f },
     { "FM Bass", S::Saw, 0.0f, 0.0f, F::TwoPole, 3.0f, 0.0f, 3.0f, 0.2f },
-    { "Soft Chirp", S::Saw, 0.0f, 0.0f, F::Ladder, 4.0f, 0.5f, 3.0f, 0.15f },
-    { "Soft Rez", S::Saw, 0.0f, 0.0f, F::Ladder, 5.0f, 0.7f, 1.5f, 0.2f },
+    { "Soft Chirp", S::Saw, 0.0f, 0.0f, F::Ladder, 2.0f, 0.5f, 5.4f, 0.15f },
+    { "Soft Rez", S::Saw, 0.0f, 0.0f, F::Ladder, 2.5f, 0.6f, 3.9f, 0.2f },
 
     // Wave
     { "Pure Sine", S::Sine },
@@ -125,10 +137,10 @@ constexpr WaveRecipe kRecipes[] = {
     { "Diet Saw", S::Saw, 0.0f, 0.0f, F::HighPass, 1.5f },
     { "Band Saw", S::Saw, 0.0f, 0.0f, F::BandPass, 5.0f, 0.4f },
     { "Notch Saw", S::Saw, 0.0f, 0.0f, F::Notch, 5.0f },
-    { "HiPassSaw1", S::Saw, 0.0f, 0.0f, F::HighPass, 2.5f },
-    { "HiPassSaw2", S::Saw, 0.0f, 0.0f, F::HighPass, 5.0f },
-    { "HiPassSaw3", S::Saw, 0.0f, 0.0f, F::HighPass, 9.0f },
-    { "HiPassSaw4", S::Saw, 0.0f, 0.0f, F::HighPass, 16.0f },
+    { "HiPassSaw1", S::Saw, 0.0f, 0.0f, F::HighPass, 2.75f, 0.9f },
+    { "HiPassSaw2", S::Saw, 0.0f, 0.0f, F::HighPass, 8.0f, 0.87f },
+    { "HiPassSaw3", S::Saw, 0.0f, 0.0f, F::HighPass, 14.0f, 0.87f },
+    { "HiPassSaw4", S::Saw, 0.0f, 0.0f, F::HighPass, 24.0f, 0.87f },
     { "Cognitive", S::Partials, 0.0f },
     { "Additive 1", S::Partials, 1.0f },
     { "Additive 2", S::Partials, 2.0f },
@@ -186,6 +198,7 @@ Complex filterResponse(const WaveRecipe& recipe, double x) noexcept {
     const Complex twoPole = 1.0 - x * x + jx * damping;
     switch (recipe.filter) {
         case F::Open:     return 1.0;
+        case F::OnePole:  return 1.0 / onePole;
         case F::Ladder:   return 1.0 / (onePole * onePole * onePole * onePole + 4.0 * recipe.resonance);
         case F::TwoPole:  return 1.0 / twoPole;
         case F::HighPass: return -x * x / twoPole;
@@ -208,11 +221,15 @@ RecipeLayout layoutRecipe(const WaveRecipe& recipe, double midi) noexcept {
     const bool isStatic = recipe.detuneCents == 0.0f && recipe.source < S::Partials;
     RecipeLayout layout{};
     layout.loopLen = isStatic ? kStaticLoopLen : kMovingLoopLen;
-    layout.attackLen = static_cast<int>(recipe.sweepSeconds * kSampleRate);
 
     // The 16' drawbar runs at half the note frequency, so an even count keeps it periodic
     const double wanted = midiToHz(midi) * layout.loopLen / kSampleRate;
     layout.cycles = std::max(2, 2 * static_cast<int>(std::lround(0.5 * wanted)));
+
+    // A sweep of whole cycles lets layered waves start in phase
+    const double period = static_cast<double>(layout.loopLen) / layout.cycles;
+    layout.attackLen = static_cast<int>(std::lround(std::round(recipe.sweepSeconds * kSampleRate / period) * period));
+
     if (recipe.detuneCents > 0.0f) {
         const double spread = std::pow(2.0, recipe.detuneCents / 1200.0) - 1.0;
         layout.beatCycles = std::max(1, static_cast<int>(std::lround(layout.cycles * spread)));
@@ -231,7 +248,8 @@ std::vector<RecipePartial> recipePartials(const WaveRecipe& recipe, double maxRa
     }
     if (recipe.source == S::Drawbars) {
         for (size_t bar = 0; bar < std::size(kDrawRatios); ++bar) {
-            if ((static_cast<int>(shape) >> bar) & 1) partials.push_back({ kDrawRatios[bar], sine });
+            const double level = bar == 0 ? kSubDrawbarLevel : 1.0;
+            if ((static_cast<int>(shape) >> bar) & 1) partials.push_back({ kDrawRatios[bar], sine * level });
         }
     }
     if (recipe.source == S::Partials) {

@@ -39,9 +39,12 @@ constexpr uint32_t kDummyHeaderLoopOff = 2048u;
 constexpr int kLoopMatchWindow = 1024;                 // Samples compared to fit a static loop
 constexpr double kLoopSearchSeconds = 0.04;            // Longer than one period of the lowest key
 constexpr double kLoopLevel = 0.25;                    // A static loop starts before the note falls 12 dB
+constexpr double kBreathToneHz = 3000.0;               // Low-pass of the breath noise
+constexpr double kBreathFollowHz = 10.0;               // How fast that noise follows the voice
 constexpr int kRecipeKeyZones = 14;
 constexpr double kRecipeLowKey = 18.0;                // The outer zones extend to the ends of the keyboard
 constexpr double kRecipeKeySpan = 84.0;
+constexpr double kRecipeCeilingHz = 23000.0;          // Keeps the highest partial below Nyquist at the top key of a zone
 constexpr std::array<uint16_t, kMaxVelLayers> kStackVelSplits = { 0x8080u, 0x6080u, 0x4060u }; // Two-layer split as in PwrH/MGtr2
 
 struct ZoneLayout {
@@ -1304,30 +1307,6 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
             return;
         }
 
-        case WaveTimbre::FmPiano:
-        case WaveTimbre::FmTines: {
-            const bool moreTine = (timbre == WaveTimbre::FmTines);
-            // Smoothly taper FM modulation index toward maxHarmFreq so high zones (e.g. FmTines z6) do not alias.
-            const double ratio = (effF0 * 14.0 < maxHarmFreq) ? 14.0
-                               : (effF0 * 7.0 < maxHarmFreq)  ? 7.0
-                               : (effF0 * 3.0 < maxHarmFreq)  ? 3.0 : 1.0;
-            const double bodyHeadroom = std::clamp((maxHarmFreq - effF0 * 2.0) / std::max(effF0 * 3.0, 1.0), 0.0, 1.0);
-            const double tineHeadroom = std::clamp((maxHarmFreq - effF0 * (ratio + 1.0)) / std::max(effF0 * (ratio * 0.6 + 1.0), 1.0), 0.0, 1.0);
-            for (int i = 0; i < len; ++i) {
-                const double t = static_cast<double>(i) / kSampleRate;
-                const double onset = (i < 400) ? (1.0 - std::exp(-static_cast<double>(i) / 14.0)) : 1.0;
-                const double p = static_cast<double>(i) * w0;
-                const double pDet = p * (stereoRight ? 1.0014 : 0.9988);
-
-                const double idxBody = (moreTine ? 1.6 : 2.3) * velBright * bodyHeadroom * std::exp(-t * 3.8);
-                const double body = std::sin(p + idxBody * std::sin(p)) * std::exp(-t * 1.05);
-                const double idxTine = (moreTine ? 3.2 : 2.2) * velBright * tineHeadroom * std::exp(-t * 11.5);
-                const double tine = std::sin(pDet + idxTine * std::sin(pDet * ratio)) * std::exp(-t * (moreTine ? 3.2 : 4.8));
-                buf[static_cast<size_t>(i)] = (0.68 * body + (moreTine ? 0.42 : 0.30) * tine) * onset;
-            }
-            return;
-        }
-
         // Plucked strings use per-second damping (converted inside synthPluckedString) so high octaves sustain cleanly.
         case WaveTimbre::Clavinet:        synthPluckedString(buf, effF0, 0.62, 0.72 * velBright, 0.13, 1050.0, 0.35, 0.22, rng); return;
         case WaveTimbre::Harpsichord:     synthPluckedString(buf, effF0, 0.68, 0.88 * velBright, 0.11, 2200.0, 0.20, 0.0,  rng); return;
@@ -1756,6 +1735,8 @@ void renderTimbreBuffer(std::vector<double>& buf, WaveTimbre timbre,
         }
 
         // Every wave with one of these hints has a recipe
+        case WaveTimbre::FmPiano:
+        case WaveTimbre::FmTines:
         case WaveTimbre::OrganJazz:
         case WaveTimbre::SynthBass:
         case WaveTimbre::PwmPulse:
@@ -3041,7 +3022,20 @@ ReshapedWave reshapeSf2Zone(const int16_t* samples, const Sf2Zone& zone, const Q
         double state = 0.0;
         for (double& x : buf) {
             state = x + (state - x) * pole;
-            x = state;
+            x = state + (x - state) * shape.trebleGain;
+        }
+    }
+    if (shape.breath > 0.0f) {
+        const double follow = kTwoPi * kBreathFollowHz / rate;
+        const double pole = std::exp(-kTwoPi * kBreathToneHz / rate);
+        uint32_t rng = 1u;
+        double loudness = 0.0;
+        double noise = 0.0;
+        for (double& x : buf) {
+            const double white = nextLcgNoise(rng);
+            loudness += (std::fabs(x) - loudness) * follow;
+            noise = white + (noise - white) * pole;
+            x += noise * loudness * shape.breath;
         }
     }
 
@@ -3156,7 +3150,7 @@ SynthWaveCacheEntry Qs61SoundRom::executeSynthJob(const SynthJob& job) {
     }
     if (job.recipe != nullptr) {
         const RecipeLayout layout = layoutRecipe(*job.recipe, job.rootMidi);
-        entry.samples = renderRecipe(*job.recipe, layout, kMaxHarmCeilingHz / std::exp2(job.maxUpSemitones / 12.0), job.seed);
+        entry.samples = renderRecipe(*job.recipe, layout, kRecipeCeilingHz / std::exp2(job.maxUpSemitones / 12.0), job.seed);
         entry.loopStartOffset = layout.attackLen;
         entry.loopLength = layout.loopLen;
         entry.overridePitchScale = std::exp2((job.rootMidi - layout.soundingMidi) / 12.0);

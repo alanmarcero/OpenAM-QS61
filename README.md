@@ -22,7 +22,7 @@ No proprietary Alesis firmware or sample ROM dumps (and no `.sf2` SoundFont bina
 Internal Sound ROM (`0x000000-0x7FFFFF`) resolution priority:
 
 1. **16 MB hardware Sound ROM** (if loaded). This is the only way to get the original samples, and so the only exact match.
-2. **Computed waves** for the oscillator, filter-sweep, drawbar, digital and noise waves
+2. **Computed waves** for the oscillator, filter-sweep, drawbar, FM piano, digital and noise waves
 3. **User-loaded `.sf2` SoundFont** (if loaded) for the acoustic instruments
 4. **Built-in Multi-Zone Virtual SROM** (fallback)
 
@@ -82,7 +82,7 @@ See [docs/HARDWARE.md](docs/HARDWARE.md) for the full memory map, register table
 | 6x6 button matrix, 4-way muxed ADC, Keyscan ASIC | Hardware-verified | Captions and coordinates of the 35 buttons follow the keypad schematic (Alesis drawing 9-40-1391). Every button coordinate, slider/wheel/aftertouch/pedal1 ADC channel and throw, and inverted ROM keyscan velocity LUT verified against live firmware execution. |
 | HD44780 LCD + CGRAM 7-segment & bar graphs | Hardware-verified | Decoded directly from firmware CGRAM tables (`0x007ED8`, `0x007F00`). |
 | SG ASIC register protocol, pitch (`2.14`), 1-pole LPF | Hardware-verified | Verified against ROM pitch/filter tables (`0x010EDC`, `0x010FE0`), peak-normalized pan law, `OUT=OFF`, pre-pan FX routing, negative loop offsets, and signed loop fine-tune (`lpFine`). |
-| Sample audio without external 16 MB Sound ROM | Approximation | Wave octaves, velocity layers, and attack and loop lengths follow the firmware and the factory presets. The spectra of the digital waves, the filter settings of the filtered synth waves and the tone of the dark and soft variants are estimates. The acoustic instruments are those of the SoundFont. |
+| Sample audio without external 16 MB Sound ROM | Approximation | Wave octaves, velocity layers, and attack and loop lengths follow the firmware and the factory presets. The pads, the main filter sweeps, the organs, the FM piano, the strings and part of the choir are fitted to recordings of a QS8. The spectra of the digital waves, the other filter settings and the tone of the dark variants are estimates. The acoustic instruments are those of the SoundFont. |
 | QCard expansion slot | Slot A (`0x800000-0xBFFFFF`) | Loads optional QCard ROM dumps (up to 8 MB) with endianness auto-detection without replacing the internal 16 MB Sound ROM (Slot B backend is implemented in `Qs61Board`). |
 | FX ASIC DSP audio | Runs the firmware microcode | The instruction set comes from the microcode itself and from the data sheet of the later Alesis AL3201. The send-level law and the rounding of the delay memory are inferred (see [docs/HARDWARE.md](docs/HARDWARE.md)). |
 | Sample-rate conversion | Polyphase sinc FIR | Zero-copy bypass at native 48 kHz; band-limited Kaiser-windowed polyphase sinc FIR resampler (16/48/64-tap selectable quality) for 44.1-192 kHz hosts. |
