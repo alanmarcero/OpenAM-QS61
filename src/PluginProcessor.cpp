@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Qs61PresetData.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
@@ -273,14 +274,48 @@ std::string decodeQs61ProgramName(const uint8_t* data, size_t size, size_t offse
     return out;
 }
 
+constexpr size_t kUserProgSysexFrameBytes = 408u;
+
+bool unpackSingleQsUserProgramFrame(const uint8_t* frame, size_t len, std::vector<uint8_t>& sram) noexcept {
+    if (!frame || len < kUserProgSysexFrameBytes || sram.size() < kSramUserBank + 128u * kProgramStride)
+        return false;
+    if (frame[0] != 0xF0u || frame[1] != 0x00u || frame[2] != 0x00u
+        || frame[3] != 0x0Eu || frame[4] != 0x0Eu || frame[5] != 0x00u
+        || frame[kUserProgSysexFrameBytes - 1u] != 0xF7u)
+        return false;
+    std::array<uint8_t, 350> raw350{};
+    for (size_t blk = 0; blk < 50u; ++blk) {
+        uint64_t bits = 0;
+        for (size_t j = 0; j < 8u; ++j)
+            bits |= static_cast<uint64_t>(frame[7u + blk * 8u + j] & 0x7Fu) << (j * 7u);
+        for (size_t i = 0; i < 7u; ++i)
+            raw350[blk * 7u + i] = static_cast<uint8_t>((bits >> (i * 8u)) & 0xFFu);
+    }
+    const size_t prog = static_cast<size_t>(frame[6] & 0x7Fu);
+    std::memcpy(sram.data() + kSramUserBank + prog * kProgramStride, raw350.data() + 1u, kProgramStride);
+    return true;
+}
+
+void seedBundledAlanMUserBankSram(std::vector<uint8_t>& sram) noexcept {
+    const auto* raw = reinterpret_cast<const uint8_t*>(qs61presets::Alan_M_QS61_Bank_A_syx);
+    const size_t rawLen = static_cast<size_t>(std::max(0, qs61presets::Alan_M_QS61_Bank_A_syxSize));
+    if (!raw || rawLen < kUserProgSysexFrameBytes)
+        return;
+    for (size_t off = 0; off + kUserProgSysexFrameBytes <= rawLen; off += kUserProgSysexFrameBytes)
+        (void)unpackSingleQsUserProgramFrame(raw + off, kUserProgSysexFrameBytes, sram);
+}
+
 void decodeAllBankNamesLocked(const qs61::Qs61Board& board,
                               std::array<std::array<std::string, 128>, 5>& outNames) {
     for (size_t b = 0; b < 5u; ++b) {
         for (size_t i = 0; i < 128u; ++i) outNames[b][i].clear();
     }
+    if (board.sram.size() >= kSramUserBank + 128u * kProgramStride) {
+        for (size_t i = 0; i < 128u; ++i)
+            outNames[0][i] = decodeQs61ProgramName(board.sram.data(), board.sram.size(), kSramUserBank + i * kProgramStride);
+    }
     if (!board.romLoaded) return;
     for (size_t i = 0; i < 128u; ++i) {
-        outNames[0][i] = decodeQs61ProgramName(board.sram.data(), board.sram.size(), kSramUserBank + i * kProgramStride);
         for (size_t b = 0; b < 4u; ++b) {
             outNames[b + 1u][i] = decodeQs61ProgramName(board.rom.data(), board.rom.size(),
                                                        kRomBankOffsets[b] + i * kProgramStride);
@@ -622,6 +657,9 @@ AlesisQs61Processor::AlesisQs61Processor()
         std::lock_guard<std::mutex> lock(boardMutex_);
         // Never synthesize fallback VirtualSoundRom waves synchronously on the RT audio thread.
         board_.soundRom.setAllowSyncSynthesis(false);
+        seedBundledAlanMUserBankSram(board_.sram);
+        currentBank_.store(0, std::memory_order_relaxed);
+        currentProgram_.store(0, std::memory_order_relaxed);
         syncPanelFromParametersLocked();
         publishUiSnapshotLocked();
     }
@@ -833,7 +871,7 @@ void AlesisQs61Processor::resetBoardRuntimeStateLocked(bool resetProgram) noexce
     clearAllNotesLocked();
     pendingBankMsb_ = -1;
     if (resetProgram) {
-        currentBank_.store(1, std::memory_order_relaxed);
+        currentBank_.store(0, std::memory_order_relaxed);
         currentProgram_.store(0, std::memory_order_relaxed);
     }
     resamp_.resetState();
@@ -1038,9 +1076,14 @@ bool AlesisQs61Processor::loadFirmwareFile(const juce::File& file, bool preserve
         board_.soundRom.prewarmCorePianoZones();
 
         if (!keepSram) {
+            seedBundledAlanMUserBankSram(board_.sram);
             board_.setButton(qs61::ButtonId::NUM_0, true);
             board_.runMs(70.0);
             board_.setButton(qs61::ButtonId::NUM_0, false);
+            board_.runMs(120.0);
+            board_.setButton(qs61::ButtonId::BANK_LEFT, true);
+            board_.runMs(70.0);
+            board_.setButton(qs61::ButtonId::BANK_LEFT, false);
             board_.runMs(120.0);
         }
         syncPanelFromParametersLocked();
@@ -3130,11 +3173,11 @@ void AlesisQs61Processor::rebuildPatchManagerBanks() {
         banks.push_back(std::move(b));
     };
 
-    addHwBank("preset_1", "Preset 1 (ROM)", suite::BankKind::HardwareRom, 128, 0, 1, true, &decodedNames[1]);
-    addHwBank("preset_2", "Preset 2 (ROM)", suite::BankKind::HardwareRom, 128, 1, 2, true, &decodedNames[2]);
-    addHwBank("preset_3", "Preset 3 (ROM)", suite::BankKind::HardwareRom, 128, 2, 3, true, &decodedNames[3]);
-    addHwBank("genmidi", "GenMIDI (ROM)", suite::BankKind::HardwareRom, 128, 3, 4, true, &decodedNames[4]);
-    addHwBank("user_sram", "User Bank (SRAM)", suite::BankKind::HardwareRom, 128, 4, 0, false, &decodedNames[0]);
+    addHwBank("user_sram", "Alan M Bank A (User SRAM)", suite::BankKind::Factory, 128, 0, 0, false, &decodedNames[0]);
+    addHwBank("preset_1", "Preset 1 (ROM)", suite::BankKind::HardwareRom, 128, 1, 1, true, &decodedNames[1]);
+    addHwBank("preset_2", "Preset 2 (ROM)", suite::BankKind::HardwareRom, 128, 2, 2, true, &decodedNames[2]);
+    addHwBank("preset_3", "Preset 3 (ROM)", suite::BankKind::HardwareRom, 128, 3, 3, true, &decodedNames[3]);
+    addHwBank("genmidi", "GenMIDI (ROM)", suite::BankKind::HardwareRom, 128, 4, 4, true, &decodedNames[4]);
     const juce::String qcardATitle = qcardNameCopy[0].empty()
         ? juce::String("QCard Slot A (Empty)")
         : juce::String("QCard A: ") + juce::String(qcardNameCopy[0]);
@@ -3432,7 +3475,25 @@ bool AlesisQs61Processor::importPatchFile(const juce::File& file) {
         bool ok = false;
         {
             std::lock_guard<std::mutex> lock(boardMutex_);
-            ok = board_.importSysexBytes(static_cast<const uint8_t*>(mb.getData()), mb.getSize());
+            const auto* raw = static_cast<const uint8_t*>(mb.getData());
+            const size_t rawLen = mb.getSize();
+            if (rawLen > kUserProgSysexFrameBytes && (rawLen % kUserProgSysexFrameBytes) == 0u) {
+                size_t imported = 0;
+                for (size_t off = 0; off + kUserProgSysexFrameBytes <= rawLen; off += kUserProgSysexFrameBytes) {
+                    if (unpackSingleQsUserProgramFrame(raw + off, kUserProgSysexFrameBytes, board_.sram))
+                        ++imported;
+                }
+                ok = (imported > 0u);
+                if (ok && board_.romLoaded && currentBank_.load(std::memory_order_relaxed) == 0) {
+                    const uint8_t pc[5] = {
+                        0xB0u, 0x00u, 0x00u,
+                        0xC0u, static_cast<uint8_t>(std::clamp(currentProgram_.load(std::memory_order_relaxed), 0, 127))
+                    };
+                    board_.sendMidi(pc, sizeof(pc));
+                }
+            }
+            if (!ok)
+                ok = board_.importSysexBytes(raw, rawLen);
             publishUiSnapshotLocked();
         }
         if (ok) rebuildPatchManagerBanks();
