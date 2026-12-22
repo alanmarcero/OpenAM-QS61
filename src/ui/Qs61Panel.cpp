@@ -206,6 +206,7 @@ void releaseQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& p
 
 Qs61Panel::Qs61Panel(AlesisQs61Processor& proc) : proc_(proc) {
     setWantsKeyboardFocus(false);
+    setOpaque(true);
     chassisBackdrop_ = buildChassisBackdrop(kLogicalW, kCompactH, kTopBarH, kCheekW, kKeybedTop, kKeybedBot);
     buildGeometry();
     refreshSnapshot();
@@ -250,19 +251,60 @@ void Qs61Panel::refreshSnapshot() {
     if (previewOverride_) {
         return;
     }
-    snap_ = proc_.getUiSnapshot(inspectorVisible_);
+    const auto next = proc_.getUiSnapshot(inspectorVisible_);
+    const bool hasAudioNow = (next.hw.sg.activeCount > 0)
+                          || next.peakL > 0.002f
+                          || next.peakR > 0.002f;
+    const bool changed = !hasPaintedOnce_
+                      || inspectorVisible_
+                      || hasAudioNow
+                      || prevHadAudio_
+                      || next.hw.romLoaded != snap_.hw.romLoaded
+                      || next.hw.hasExternalSampleRom != snap_.hw.hasExternalSampleRom
+                      || next.hw.lcd.writeCount != snap_.hw.lcd.writeCount
+                      || next.hw.lcd.displayOn != snap_.hw.lcd.displayOn
+                      || next.hw.lcd.cursorOn != snap_.hw.lcd.cursorOn
+                      || next.hw.lcd.cursorBlink != snap_.hw.lcd.cursorBlink
+                      || next.hw.lcd.cursorRow != snap_.hw.lcd.cursorRow
+                      || next.hw.lcd.cursorCol != snap_.hw.lcd.cursorCol
+                      || next.hw.glass.isProg != snap_.hw.glass.isProg
+                      || next.hw.glass.isMix != snap_.hw.glass.isMix
+                      || next.hw.glass.isEdit != snap_.hw.glass.isEdit
+                      || next.hw.glass.isMidi != snap_.hw.glass.isMidi
+                      || next.hw.glass.isFxClip != snap_.hw.glass.isFxClip
+                      || next.hw.glass.channelMask != snap_.hw.glass.channelMask
+                      || next.hw.glass.controllerBars != snap_.hw.glass.controllerBars
+                      || next.keysDown != snap_.keysDown
+                      || next.buttonsDown != snap_.buttonsDown
+                      || std::abs(next.masterVolume - snap_.masterVolume) > 0.002f
+                      || std::abs(next.sliderA - snap_.sliderA) > 0.002f
+                      || std::abs(next.sliderB - snap_.sliderB) > 0.002f
+                      || std::abs(next.sliderC - snap_.sliderC) > 0.002f
+                      || std::abs(next.sliderD - snap_.sliderD) > 0.002f
+                      || std::abs(next.pitchWheel - snap_.pitchWheel) > 0.002f
+                      || std::abs(next.modWheel - snap_.modWheel) > 0.002f
+                      || std::abs(next.fxMix - snap_.fxMix) > 0.002f
+                      || next.sustainPedal != snap_.sustainPedal
+                      || next.currentProgram != snap_.currentProgram
+                      || next.hasSoundFont != snap_.hasSoundFont
+                      || next.statusText != snap_.statusText;
+    snap_ = next;
+    prevHadAudio_ = hasAudioNow;
+    if (changed)
+        repaint();
 }
 
 void Qs61Panel::setPreviewSnapshot(const AlesisQs61Processor::UiSnapshot& snap) {
     previewOverride_ = true;
     stopTimer();
     snap_ = snap;
+    lcdCacheValid_ = false;
+    hasPaintedOnce_ = false;
     repaint();
 }
 
 void Qs61Panel::timerCallback() {
     refreshSnapshot();
-    repaint();
 }
 
 void Qs61Panel::buildGeometry() {
@@ -1048,9 +1090,11 @@ void Qs61Panel::paint(juce::Graphics& g) {
     const float logicalH = static_cast<float>(currentLogicalH());
     const float scaleX = static_cast<float>(getWidth()) / static_cast<float>(kLogicalW);
     const float scaleY = static_cast<float>(getHeight()) / logicalH;
+    const float physScale = std::clamp(g.getInternalContext().getPhysicalPixelScaleFactor() * std::max(scaleX, scaleY), 0.5f, 2.0f);
     g.addTransform(juce::AffineTransform::scale(scaleX, scaleY));
 
     // Cached brushed black anodized aluminum chassis + sculpted Alesis end cheeks
+    g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
     if (keyboardVisible_) {
         g.drawImageAt(chassisBackdrop_, 0, 0);
     } else {
@@ -1060,13 +1104,55 @@ void Qs61Panel::paint(juce::Graphics& g) {
     paintTopUtilityBar(g);
     paintFrontPanelSilkscreen(g);
     paintPerformanceSection(g);
-    Qs61LcdView::paint(g, lcdBezelRect_, snap_.hw.lcd, snap_.hw.glass, snap_.hw.romLoaded);
+
+    const int lcdW = std::max(1, static_cast<int>(std::ceil(lcdBezelRect_.getWidth() * physScale)));
+    const int lcdH = std::max(1, static_cast<int>(std::ceil(lcdBezelRect_.getHeight() * physScale)));
+    const bool lcdDirty = !lcdCacheValid_
+                       || !lcdCache_.isValid()
+                       || lcdCache_.getWidth() != lcdW
+                       || lcdCache_.getHeight() != lcdH
+                       || std::abs(cachedLcdScale_ - physScale) > 0.01f
+                       || cachedLcdWriteCount_ != snap_.hw.lcd.writeCount
+                       || cachedLcdRomLoaded_ != snap_.hw.romLoaded
+                       || cachedLcdDisplayOn_ != snap_.hw.lcd.displayOn
+                       || cachedLcdCursorOn_ != snap_.hw.lcd.cursorOn
+                       || cachedLcdCursorBlink_ != snap_.hw.lcd.cursorBlink
+                       || cachedLcdCursorRow_ != snap_.hw.lcd.cursorRow
+                       || cachedLcdCursorCol_ != snap_.hw.lcd.cursorCol;
+    if (lcdDirty) {
+        if (lcdCache_.getWidth() != lcdW || lcdCache_.getHeight() != lcdH)
+            lcdCache_ = juce::Image(juce::Image::ARGB, lcdW, lcdH, true);
+        else
+            lcdCache_.clear({ 0, 0, lcdW, lcdH });
+        juce::Graphics lg(lcdCache_);
+        lg.addTransform(juce::AffineTransform::scale(
+            static_cast<float>(lcdW) / lcdBezelRect_.getWidth(),
+            static_cast<float>(lcdH) / lcdBezelRect_.getHeight()));
+        Qs61LcdView::paint(lg, { 0.0f, 0.0f, lcdBezelRect_.getWidth(), lcdBezelRect_.getHeight() },
+                           snap_.hw.lcd, snap_.hw.glass, snap_.hw.romLoaded);
+        cachedLcdWriteCount_ = snap_.hw.lcd.writeCount;
+        cachedLcdRomLoaded_ = snap_.hw.romLoaded;
+        cachedLcdDisplayOn_ = snap_.hw.lcd.displayOn;
+        cachedLcdCursorOn_ = snap_.hw.lcd.cursorOn;
+        cachedLcdCursorBlink_ = snap_.hw.lcd.cursorBlink;
+        cachedLcdCursorRow_ = snap_.hw.lcd.cursorRow;
+        cachedLcdCursorCol_ = snap_.hw.lcd.cursorCol;
+        cachedLcdScale_ = physScale;
+        lcdCacheValid_ = true;
+    }
+    {
+        juce::Graphics::ScopedSaveState qs(g);
+        g.setOpacity(1.0f);
+        g.drawImage(lcdCache_, lcdBezelRect_, juce::RectanglePlacement::stretchToFit);
+    }
+
     paintHardwareButtons(g);
     if (keyboardVisible_) {
         paintKeyboard(g);
     }
     paintInspector(g);
     paintDragOverlay(g);
+    hasPaintedOnce_ = true;
 }
 
 juce::Rectangle<float> Qs61Panel::buttonBounds(qs61::ButtonId id) const {
@@ -1162,8 +1248,8 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
 
     if (const int u = hitTestUtilButton(p); u >= 0) {
         const auto& btnId = utilButtons_[static_cast<size_t>(u)].id;
-        if (contextClick && btnId == "load_srom") {
-            showSampleRomContextMenu();
+        if (contextClick) {
+            if (btnId == "load_srom") showSampleRomContextMenu();
             return;
         }
         handleUtilAction(btnId);
@@ -1184,10 +1270,12 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
     }
 
     if (const int b = hitTestHwButton(p); b >= 0) {
+        if (contextClick) return;
         const auto id = hwButtons_[static_cast<size_t>(b)].id;
         // A mouse cannot hold TRANSPOSE and press a key, so a click holds it until the next key or click.
         if (id == qs61::ButtonId::TRANSPOSE) {
-            proc_.uiSetButton(id, !snap_.buttonsDown[static_cast<size_t>(id)]);
+            transposeLatched_ = !transposeLatched_;
+            proc_.uiSetButton(id, transposeLatched_);
             return;
         }
         dragMode_ = DragMode::HwButton;
@@ -1219,8 +1307,11 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+    if (contextClick) return;
+
     int vel = 100;
     if (const int midi = hitTestKey(p, vel); midi >= 0) {
+        if (transposeLatched_) transposeLatched_ = false;
         dragMode_ = DragMode::Key;
         activeMouseMidi_ = midi;
         proc_.uiSetKey(midi, true, vel);
@@ -1305,6 +1396,14 @@ void Qs61Panel::mouseUp(const juce::MouseEvent&) {
 }
 
 void Qs61Panel::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu() || e.mods.isAltDown()) return;
+    // End any gesture/drag started by click-2 mouseDown so post-click jitter cannot drift off default.
+    endGesture();
+    dragMode_ = DragMode::None;
+    activeHwBtnIdx_ = -1;
+    activeFaderIdx_ = -1;
+    activeMouseMidi_ = -1;
+
     const auto p = toLogical(e.position);
     static constexpr const char* kFaderParamIds[5] = { "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d" };
     if (const int f = hitTestFader(p); f >= 0) {
@@ -1334,7 +1433,7 @@ void Qs61Panel::mouseDoubleClick(const juce::MouseEvent& e) {
 }
 
 void Qs61Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
-    if (!scrollWheelEnabled_ || std::fabs(wheel.deltaY) < 1e-4f) return;
+    if (!scrollWheelEnabled_ || std::fabs(wheel.deltaY) < 1e-4f || dragMode_ != DragMode::None) return;
     const auto p = toLogical(e.position);
     const float step = (e.mods.isShiftDown() ? 0.01f : 0.04f) * (wheel.deltaY > 0.0f ? 1.0f : -1.0f);
     static constexpr const char* kFaderParamIds[5] = { "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d" };
@@ -1353,6 +1452,14 @@ void Qs61Panel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheel
     if (modWheelRect_.contains(p)) {
         beginGestureFor("mod_wheel");
         proc_.uiSetModWheel(std::clamp(snap_.modWheel + step, 0.0f, 1.0f));
+        endGesture();
+        refreshSnapshot();
+        repaint();
+        return;
+    }
+    if (inspectorVisible_ && inspectorFxMixRect_.expanded(2.0f, 4.0f).contains(p)) {
+        beginGestureFor("fx_mix");
+        proc_.uiSetFxMix(std::clamp(snap_.fxMix + step * 1.5f, 0.0f, 1.5f));
         endGesture();
         refreshSnapshot();
         repaint();
@@ -1385,21 +1492,43 @@ void Qs61Panel::mouseMove(const juce::MouseEvent& e) {
     }
     if (modWheelRect_.contains(p)) {
         onHoverInfo("Mod Wheel", juce::String(juce::roundToInt(snap_.modWheel * 100.0f)) + "%",
-                    proc_.midiCc().assignment("mod_wheel"), proc_.midiCc().isLocked("mod_wheel"), false,
+                    proc_.midiCc().assignment("mod_wheel"), proc_.midiCc().isLocked("mod_wheel"),
+                    proc_.midiCc().isLearning("mod_wheel"),
                     "Modulation Wheel (CC 1)");
         return;
     }
     if (pitchWheelRect_.contains(p)) {
         onHoverInfo("Pitch Wheel", juce::String((snap_.pitchWheel - 0.5f) * 200.0f, 1) + "%",
-                    -1, false, false, "Spring-return Pitch Bend Wheel");
+                    proc_.midiCc().assignment("pitch_wheel"), proc_.midiCc().isLocked("pitch_wheel"),
+                    proc_.midiCc().isLearning("pitch_wheel"),
+                    "Spring-return Pitch Bend Wheel");
         return;
     }
-    if (ub >= 0 && utilButtons_[static_cast<size_t>(ub)].id == "load_srom") {
-        juce::String cur = "Virtual SROM";
-        if (snap_.hasSoundFont) cur = soundFontDisplayName(snap_.soundFontFileName);
-        if (snap_.hw.hasExternalSampleRom) cur = snap_.sromFileName.empty() ? "16MB SROM" : snap_.sromFileName;
-        onHoverInfo("Sample ROM / SoundFont", cur, -1, false, false,
-                    "Click to load 16 MB Sound ROM or .sf2 SoundFont; right-click to unload SoundFont");
+    if (hs) {
+        onHoverInfo("Sustain Pedal", snap_.sustainPedal ? "ON" : "OFF",
+                    proc_.midiCc().assignment("sustain"), proc_.midiCc().isLocked("sustain"),
+                    proc_.midiCc().isLearning("sustain"),
+                    "Click to toggle Sustain Pedal (CC 64); right-click for Lock/CC");
+        return;
+    }
+    if (inspectorVisible_ && inspectorFxMixRect_.expanded(2.0f, 4.0f).contains(p)) {
+        onHoverInfo("FX Wet Mix", juce::String(juce::roundToInt(snap_.fxMix * 100.0f)) + "%",
+                    proc_.midiCc().assignment("fx_mix"), proc_.midiCc().isLocked("fx_mix"),
+                    proc_.midiCc().isLearning("fx_mix"),
+                    "Drag or scroll to adjust FX ASIC wet send; double-click to reset");
+        return;
+    }
+    if (ub >= 0) {
+        const auto& btn = utilButtons_[static_cast<size_t>(ub)];
+        if (btn.id == "load_srom") {
+            juce::String cur = "Virtual SROM";
+            if (snap_.hasSoundFont) cur = soundFontDisplayName(snap_.soundFontFileName);
+            if (snap_.hw.hasExternalSampleRom) cur = snap_.sromFileName.empty() ? "16MB SROM" : snap_.sromFileName;
+            onHoverInfo("Sample ROM / SoundFont", cur, -1, false, false,
+                        "Click to load 16 MB Sound ROM or .sf2 SoundFont; right-click to unload SoundFont");
+            return;
+        }
+        onHoverInfo(btn.label, "", -1, false, false, "Utility control");
         return;
     }
     if (hb >= 0) {

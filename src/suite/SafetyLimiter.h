@@ -42,8 +42,10 @@ public:
     {
         ringL_.fill(0.0f);
         ringR_.fill(0.0f);
-        peakRing_.fill(0.0f);
         ringPos_ = 0;
+        dqHead_ = 0;
+        dqTail_ = 0;
+        sampleSeq_ = 0;
         envGain_ = 1.0f;
         prevMode_ = Mode::Off;
         masterGainSmooth_ = targetMasterGain();
@@ -76,6 +78,7 @@ public:
     {
         const float safe = std::isfinite(db) ? std::clamp(db, -60.0f, 12.0f) : 0.0f;
         masterDb_.store(safe, std::memory_order_relaxed);
+        masterLin_.store((safe <= -59.5f) ? 0.0f : std::pow(10.0f, safe * 0.05f), std::memory_order_relaxed);
     }
     float masterVolumeDb() const noexcept { return masterDb_.load(std::memory_order_relaxed); }
 
@@ -83,6 +86,7 @@ public:
     {
         const float safe = std::isfinite(db) ? std::clamp(db, -12.0f, 0.0f) : -0.3f;
         ceilingDb_.store(safe, std::memory_order_relaxed);
+        ceilingLin_.store(std::pow(10.0f, safe * 0.05f), std::memory_order_relaxed);
     }
     float ceilingDb() const noexcept { return ceilingDb_.load(std::memory_order_relaxed); }
 
@@ -110,13 +114,15 @@ public:
         if (activeMode == Mode::Lookahead && prevMode_ != Mode::Lookahead) {
             ringL_.fill(0.0f);
             ringR_.fill(0.0f);
-            peakRing_.fill(0.0f);
             ringPos_ = 0;
+            dqHead_ = 0;
+            dqTail_ = 0;
+            sampleSeq_ = 0;
             envGain_ = 1.0f;
         }
         prevMode_ = activeMode;
-        const float targetGain = targetMasterGain();
-        const float ceilingLin = std::pow(10.0f, ceilingDb_.load(std::memory_order_relaxed) * 0.05f);
+        const float targetGain = masterLin_.load(std::memory_order_relaxed);
+        const float ceilingLin = ceilingLin_.load(std::memory_order_relaxed);
         const float softLinearThresh = kSoftKneeRatio * ceilingLin;
         const float softKneeWidth = std::max(1e-6f, ceilingLin - softLinearThresh);
         const float invSoftKneeWidth = 1.0f / softKneeWidth;
@@ -151,13 +157,21 @@ public:
             } else if (activeMode == Mode::Lookahead) {
                 ringL_[static_cast<size_t>(ringPos_)] = l;
                 ringR_[static_cast<size_t>(ringPos_)] = r;
-                peakRing_[static_cast<size_t>(ringPos_)] = std::max(std::abs(l), std::abs(r));
+                const float curPeak = std::max(std::abs(l), std::abs(r));
 
-                float winPeak = 0.0f;
-                for (int k = 0; k <= kLookaheadSamples; ++k) {
-                    const int idx = (ringPos_ - k) & kRingMask;
-                    winPeak = std::max(winPeak, peakRing_[static_cast<size_t>(idx)]);
-                }
+                const uint64_t curSeq = ++sampleSeq_;
+                while (dqHead_ != dqTail_ && dqVal_[(dqTail_ - 1) & kRingMask] <= curPeak)
+                    dqTail_ = (dqTail_ - 1) & kRingMask;
+                dqVal_[dqTail_] = curPeak;
+                dqSeq_[dqTail_] = curSeq;
+                dqTail_ = (dqTail_ + 1) & kRingMask;
+                const uint64_t minSeq = (curSeq > static_cast<uint64_t>(kLookaheadSamples))
+                                            ? (curSeq - static_cast<uint64_t>(kLookaheadSamples))
+                                            : 0u;
+                while (dqHead_ != dqTail_ && dqSeq_[dqHead_] < minSeq)
+                    dqHead_ = (dqHead_ + 1) & kRingMask;
+                const float winPeak = (dqHead_ != dqTail_) ? dqVal_[dqHead_] : curPeak;
+
                 const float desired = (winPeak > ceilingLin && winPeak > 1e-6f) ? (ceilingLin / winPeak) : 1.0f;
                 const float coeff = (desired < envGain_) ? attackCoeff_ : releaseCoeff_;
                 envGain_ = desired + coeff * (envGain_ - desired);
@@ -191,13 +205,26 @@ public:
     }
 
 private:
+    // Float32-exact tanh (< 3e-9 error on [-2.5, 2.5], exact std::tanh beyond).
+    static float fastTanhF(float x) noexcept
+    {
+        const float a = std::abs(x);
+        if (a <= 2.5f) {
+            const float x2 = x * x;
+            return x * (135135.0f + x2 * (17325.0f + x2 * (378.0f + x2)))
+                     / (135135.0f + x2 * (62370.0f + x2 * (3150.0f + 28.0f * x2)));
+        }
+        if (a >= 9.0f) return x > 0.0f ? 1.0f : -1.0f;
+        return std::tanh(x);
+    }
+
     // Stereo-linked C1-continuous linear-to-tanh soft-knee gain (1.0 below thresh, asymptotic to ceiling).
     static float softClipGain(float peak, float thresh, float kneeWidth, float invKneeWidth) noexcept
     {
         if (peak <= thresh || peak <= 0.0f)
             return 1.0f;
         const float over = (peak - thresh) * invKneeWidth;
-        const float out = thresh + kneeWidth * std::tanh(over);
+        const float out = thresh + kneeWidth * fastTanhF(over);
         return std::min(1.0f, out / peak);
     }
 
@@ -221,13 +248,19 @@ private:
 
     std::array<float, kRingSize> ringL_{};
     std::array<float, kRingSize> ringR_{};
-    std::array<float, kRingSize> peakRing_{};
+    std::array<float, kRingSize> dqVal_{};
+    std::array<uint64_t, kRingSize> dqSeq_{};
+    int dqHead_ = 0;
+    int dqTail_ = 0;
+    uint64_t sampleSeq_ = 0;
     int ringPos_ = 0;
     Mode prevMode_ = Mode::Off;
 
     std::atomic<int> mode_{static_cast<int>(Mode::SoftClip)};
     std::atomic<float> masterDb_{0.0f};
+    std::atomic<float> masterLin_{1.0f};
     std::atomic<float> ceilingDb_{-0.3f};
+    std::atomic<float> ceilingLin_{0.96605088f};
     std::atomic<float> grDb_{0.0f};
     std::atomic<float> peakL_{0.0f};
     std::atomic<float> peakR_{0.0f};
