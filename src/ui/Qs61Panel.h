@@ -134,6 +134,18 @@ private:
     bool previewOverride_ = false;
 
     juce::Image chassisBackdrop_;
+    juce::Image lcdCache_;
+    uint64_t cachedLcdWriteCount_ = 0;
+    bool cachedLcdRomLoaded_ = false;
+    bool cachedLcdDisplayOn_ = false;
+    bool cachedLcdCursorOn_ = false;
+    bool cachedLcdCursorBlink_ = false;
+    int cachedLcdCursorRow_ = -1;
+    int cachedLcdCursorCol_ = -1;
+    float cachedLcdScale_ = 0.0f;
+    bool lcdCacheValid_ = false;
+    bool hasPaintedOnce_ = false;
+    bool prevHadAudio_ = false;
 
     juce::Rectangle<float> statusPillRect_;
     juce::Rectangle<float> meterModuleRect_;
@@ -156,6 +168,7 @@ private:
     enum class DragMode { None, HwButton, Fader, PitchWheel, ModWheel, FxMixBar, Key };
     DragMode dragMode_ = DragMode::None;
     int activeHwBtnIdx_ = -1;
+    bool transposeLatched_ = false;
     int activeFaderIdx_ = -1;
     int activeMouseMidi_ = -1;
     int hoverHwBtnIdx_ = -1;

@@ -459,6 +459,8 @@ private:
     double clockPhase_ = 0.0;
 
     int pendingBankMsb_ = -1;
+    int lastLcdProg_ = -1;
+    int lastLcdBank_ = -1;
     std::atomic<int> currentBank_{ 1 }; // 0=User, 1..3=Preset 1..3, 4=GenMIDI, 5=QCard
     std::atomic<int> currentProgram_{ 0 };
     std::atomic<bool> restoringState_{ false };
@@ -474,6 +476,8 @@ private:
 
     juce::AudioProcessorValueTreeState apvts_;
     std::array<std::atomic<float>*, kNumParams> rawParams_{};
+    std::array<const MidiCcMapping::Entry*, kNumParams> ccEntries_{};
+    uint64_t lastUndoHash_ = 0;
     MidiCcMapping midiCc_;
     suite::PostFxRack postFx_;
     suite::SafetyLimiter safetyLimiter_;

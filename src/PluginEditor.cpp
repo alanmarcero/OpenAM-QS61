@@ -355,7 +355,7 @@ void AlesisQs61Editor::timerCallback() {
     if (!suiteToolbar_) return;
     const auto s = processor_.getUiSnapshot(false);
     juce::String patchTitle = processor_.getProgramName(s.currentProgram);
-    if (s.hw.romLoaded && !s.hw.lcd.lines[0].empty()) {
+    if (s.hw.romLoaded && !s.hw.glass.isEdit && !s.hw.lcd.lines[0].empty()) {
         const auto trimmed = juce::String(s.hw.lcd.lines[0]).trim();
         if (trimmed.isNotEmpty()) {
             patchTitle = juce::String(s.currentProgram).paddedLeft('0', 3) + " - " + trimmed;

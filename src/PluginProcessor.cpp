@@ -610,6 +610,7 @@ AlesisQs61Processor::AlesisQs61Processor()
 
     for (size_t i = 0; i < kNumParams; ++i) {
         rawParams_[i] = apvts_.getRawParameterValue(kParamIds[i]);
+        ccEntries_[i] = midiCc_.findEntry(rawParams_[i]);
         apvts_.addParameterListener(kParamIds[i], this);
     }
 
@@ -651,8 +652,25 @@ AlesisQs61Processor::~AlesisQs61Processor() {
 }
 
 void AlesisQs61Processor::timerCallback() {
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    mix(static_cast<uint64_t>(currentBank_.load(std::memory_order_relaxed)));
+    mix(static_cast<uint64_t>(currentProgram_.load(std::memory_order_relaxed)));
+    for (size_t i = 0; i < kNumParams; ++i) {
+        float fv = MidiCcMapping::valueForEntry(ccEntries_[i]);
+        uint32_t bits = 0;
+        std::memcpy(&bits, &fv, sizeof(bits));
+        mix(bits);
+    }
+    mix(snapPodBuf_.read().lcdWriteCount);
+    if (h == lastUndoHash_)
+        return;
     const auto snap = capturePatchStateBlock(true);
     if (snap.getSize() > 0) {
+        lastUndoHash_ = h;
         undo_.pushSnapshot(snap, "panel");
     }
 }
@@ -714,7 +732,7 @@ void AlesisQs61Processor::applySingleParamLocked(size_t index, float value) noex
 void AlesisQs61Processor::syncPanelFromParametersLocked() {
     dirtyParamMask_.store(0u, std::memory_order_release);
     for (size_t i = 0; i < kNumParams; ++i) {
-        applySingleParamLocked(i, midiCc_.valueFor(rawParams_[i]));
+        applySingleParamLocked(i, MidiCcMapping::valueForEntry(ccEntries_[i]));
     }
 }
 
@@ -722,7 +740,7 @@ void AlesisQs61Processor::syncChangedApvtsRtLocked() {
     const uint32_t actionable = dirtyParamMask_.exchange(0u, std::memory_order_acq_rel);
     for (size_t i = 0; i < kNumParams; ++i) {
         const uint32_t bit = 1u << static_cast<unsigned>(i);
-        const float v = midiCc_.valueFor(rawParams_[i]);
+        const float v = MidiCcMapping::valueForEntry(ccEntries_[i]);
         if ((actionable & bit) != 0u || std::fabs(v - lastRtParams_[i]) > 1e-6f) {
             applySingleParamLocked(i, v);
         }
@@ -1486,6 +1504,8 @@ void AlesisQs61Processor::drainUiCommandsLocked(const suite::RtSettings& rt) {
                     currentBank_.store(b, std::memory_order_relaxed);
                 }
                 currentProgram_.store(p, std::memory_order_relaxed);
+                lastLcdProg_ = -1;
+                lastLcdBank_ = -1;
                 pendingBankMsb_ = -1;
                 midiCc_.clearPerformance();
                 if (b >= 0) {
@@ -2645,7 +2665,7 @@ void AlesisQs61Processor::setStateInformation(const void* data, int sizeInBytes)
                     if (restoredLive) {
                         // Preserve the 6 panel/FX floats restored by legacy liveEditB64; sync wheels/sustain and locked master.
                         for (size_t i = 0; i < kNumParams; ++i) {
-                            lastRtParams_[i] = midiCc_.valueFor(rawParams_[i]);
+                            lastRtParams_[i] = MidiCcMapping::valueForEntry(ccEntries_[i]);
                         }
                         dirtyParamMask_.store(0u, std::memory_order_release);
                         if (prevLock && hasPrevMasterVol) {
@@ -2920,6 +2940,52 @@ void AlesisQs61Processor::publishUiSnapshotLocked() {
     pod.clipped = safetyLimiter_.clipped();
     pod.cpuLoadPct = lastCpuPct_;
     pod.currentProgram = currentProgram_.load(std::memory_order_relaxed);
+    if (board_.romLoaded) {
+        const auto glass = qs61::decodeQs61LcdGlass(pod.lcdRawCodes[0], pod.lcdRawCodes[1], pod.lcdCgram);
+        if (glass.hasCustomCols && !glass.isEdit && glass.sevenSegText.size() == 3 &&
+            glass.sevenSegText[0] >= '0' && glass.sevenSegText[0] <= '1' &&
+            glass.sevenSegText[1] >= '0' && glass.sevenSegText[1] <= '9' &&
+            glass.sevenSegText[2] >= '0' && glass.sevenSegText[2] <= '9') {
+            const int lcdProg = (glass.sevenSegText[0] - '0') * 100
+                              + (glass.sevenSegText[1] - '0') * 10
+                              + (glass.sevenSegText[2] - '0');
+            if (lcdProg >= 0 && lcdProg <= 127) {
+                char l1[17]{};
+                int start = 0;
+                for (int i = 0; i < 16; ++i) {
+                    const uint8_t c = pod.lcdRawCodes[1][static_cast<size_t>(i)];
+                    char ch = (c >= 0x20 && c <= 0x7D) ? static_cast<char>(c) : ' ';
+                    if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+                    l1[i] = ch;
+                }
+                while (start < 16 && l1[start] == ' ') ++start;
+                const char* row1 = l1 + start;
+                auto startsWith = [row1](const char* prefix) noexcept {
+                    return std::strncmp(row1, prefix, std::strlen(prefix)) == 0;
+                };
+                auto parseLcdBank = [&]() noexcept -> int {
+                    if (startsWith("USER")) return 0;
+                    if (startsWith("PR1") || startsWith("PRESET 1")) return 1;
+                    if (startsWith("PR2") || startsWith("PRESET 2")) return 2;
+                    if (startsWith("PR3") || startsWith("PRESET 3")) return 3;
+                    if (startsWith("GEN") || startsWith("GM")) return 4;
+                    if (startsWith("CRD") || startsWith("CARD")) return 5;
+                    return -1;
+                };
+                const int lcdBank = parseLcdBank();
+
+                if (lastLcdProg_ >= 0 && (lcdProg != lastLcdProg_ || (lcdBank >= 0 && lcdBank != lastLcdBank_))) {
+                    currentProgram_.store(lcdProg, std::memory_order_relaxed);
+                    pod.currentProgram = lcdProg;
+                    if (lcdBank >= 0)
+                        currentBank_.store(lcdBank, std::memory_order_relaxed);
+                }
+                lastLcdProg_ = lcdProg;
+                if (lcdBank >= 0)
+                    lastLcdBank_ = lcdBank;
+            }
+        }
+    }
     copyCStr(pod.statusText, statusText_);
     copyCStr(pod.romFileName, romFileName_);
     copyCStr(pod.sromFileName, sromFileName_);
