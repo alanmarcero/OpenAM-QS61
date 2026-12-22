@@ -64,7 +64,7 @@ Program Edit mode (`EDIT SELECT` -> `SND1:VOICE`) displaying waveform names read
 | H8/510 on-chip peripherals | `0x00FE80 - 0x00FF1F` (`emu/H8510Periph.h/.cpp`) | INTC (`IPRA..D`, `IRQ0-3`, NMI), `FRT1`/`FRT2` 16-bit timers (2 ms / 1 ms synth ticks), 8-bit TMR, `SCI0` (MIDI In/Out UART), `SCI1` (Host Serial), 8-ch 10-bit ADC, and Ports 1-8. |
 | Firmware EPROM and SRAM | `0x000000-0x0FFFFF`, `0x100000-0x11FFFF` | 512 KB EPROM (auto-detects 16-bit word-swapped dumps and reads `.zip` natively) + `0x080000` mirror + 128 KB battery-backed SRAM (`0x9A37`, saved inside DAW project state). |
 | Custom HD44780 LCD glass | `0x00FF80 - 0x00FF81` | Vector 5x8 pixel dot-matrix renderer with Alesis CGRAM decoder for 3-digit 7-segment numbers (`000-127`), `PROG`/`MIX`/`EDIT`/`MIDI` annunciators, and Controller A-D bar graphs. |
-| Front panel matrix and ADC | Ports 3, 4, 6 + `ADDRA/B/D` | 6x6 switch matrix (all 36 tactile buttons), Sustain pedal (`P4.7`), and 4-way muxed ADC (`Controllers A-D`, `Pitch Wheel`, `Mod Wheel`, `Aftertouch`, `Pedal 1`). |
+| Front panel matrix and ADC | Ports 3, 4, 6 + `ADDRA/B/D` | 6x6 switch matrix (35 buttons), Sustain pedal (`P4.7`), and 4-way muxed ADC (`Controllers A-D`, `Pitch Wheel`, `Mod Wheel`, `Aftertouch`, `Pedal 1`). |
 | Alesis Keyscan ASIC | `0x00FF90` + `IRQ0` (vec 32) | 61-key (`C2-C7`, MIDI `36-96`) velocity-sensitive keyboard scanner with travel-time encoding fed into ROM velocity curve tables. |
 | Alesis SG ASIC (64 voices) | `0x00FFA0 - 0x00FFA8` (`emu/SgAsic.h/.cpp`) | 64-voice 48 kHz PCM engine with `2.14` fixed-point phase accumulators (`0x4000` unity), Keith Barr 1-pole digital LPF (`a1 = reg22 / 65536`), `0x42` peak-normalized 7-position stereo pan / `OUT=OFF` mute / `AUX` flag / ramp control, negative loop offsets, pre-pan 4-bus `0x43` FX sends, and Sound ROM `0x08`/`0x98` readback. |
 | Sound ROM / SoundFont / Virtual SROM | External `.bin`/`.rom`/`.img`/`.srom`/`.zip`, `.sf2`, or `emu/VirtualSoundRom.h/.cpp` | Priority: optional 16 MB hardware Sound ROM > zero-copy PCM playback `.sf2` SoundFont 2 (`emu/SoundFontBank.h/.cpp`, `emu/Qs61WaveMap.h`) > 1-based multi-zone Virtual Sound ROM (bounded LRU cache + off-audio-thread synthesis) built from EPROM `0x010744`/`0x010784` plus EPROM-embedded overrides (`0x010002..0x010743`, including 20-zone `GrndPianoR`). Also supports PCMCIA QCard Slot A (`0x800000-0xBFFFFF`, 1-8 MB). |
@@ -78,7 +78,7 @@ See [docs/HARDWARE.md](docs/HARDWARE.md) for the full memory map, register table
 | Component | Status | Notes |
 |---|---|---|
 | H8/510 CPU, INTC, FRT1/2, TMR, SCI0/1, ADC | Hardware-verified | Boots `Alesis_QS6.1_v1.01_1C56.bin` at ~15x real-time with 0 illegal opcodes and 0 unmapped I/O accesses. |
-| 6x6 button matrix, 4-way muxed ADC, Keyscan ASIC | Hardware-verified | Every button coordinate, slider/wheel/aftertouch/pedal1 ADC channel and throw, and inverted ROM keyscan velocity LUT verified against live firmware execution. |
+| 6x6 button matrix, 4-way muxed ADC, Keyscan ASIC | Hardware-verified | Captions and coordinates of the 35 buttons follow the keypad schematic (Alesis drawing 9-40-1391). Every button coordinate, slider/wheel/aftertouch/pedal1 ADC channel and throw, and inverted ROM keyscan velocity LUT verified against live firmware execution. |
 | HD44780 LCD + CGRAM 7-segment & bar graphs | Hardware-verified | Decoded directly from firmware CGRAM tables (`0x007ED8`, `0x007F00`). |
 | SG ASIC register protocol, pitch (`2.14`), 1-pole LPF | Hardware-verified | Verified against ROM pitch/filter tables (`0x010EDC`, `0x010FE0`), peak-normalized pan law, `OUT=OFF`, pre-pan FX routing, negative loop offsets, and signed loop fine-tune (`lpFine`). |
 | Sample audio without external 16 MB Sound ROM | Optional `.sf2` / Virtual SROM | Priority: 16 MB Sound ROM > optional user-loaded `.sf2` SoundFont 2 (zero-copy PCM playback mapped across the EPROM directory) > built-in multi-zone Virtual SROM (synthesized off the audio thread). |
@@ -113,6 +113,9 @@ Outputs are written under `build/AlesisQS61_artefacts/Release/` (`VST3/OpenAM-QS
 ./build/test_qs61_hw
 
 # VST3 host scan, 44.1 kHz resampling, state recall, and native editor validation
+# Clicks every button on the drawn panel and reads the result from the LCD
+./build/AlesisQS61Shot_artefacts/Release/AlesisQS61Shot --verify-buttons roms/Alesis_QS6.1_v1.01_1C56.bin
+
 ./build/AlesisQS61Shot_artefacts/Release/AlesisQS61Shot --validate-vst3 ./build/AlesisQS61_artefacts/Release/VST3/OpenAM-QS61.vst3
 ```
 

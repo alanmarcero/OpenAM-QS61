@@ -353,15 +353,14 @@ void Qs61Panel::buildGeometry() {
               { kMatrixX0 + i * kMatrixStep, kMatrixTopY, kMatrixBtnW, kMatrixBtnH }, 10.2f, false);
     }
 
-    // Numeric Row: 0..9 + COMPARE, SEQ SELECT, START
+    // Numeric Row: 0..9, then a gap under 100 before SEQUENCE and TRANSPOSE
     for (int i = 0; i < 10; ++i) {
         auto id = static_cast<qs61::ButtonId>(static_cast<int>(qs61::ButtonId::NUM_0) + i);
         addHw(id, juce::String(i).toRawUTF8(),
               { kMatrixX0 + i * kMatrixStep, kMatrixBotY, kMatrixBtnW, kMatrixBtnH }, 10.6f, false);
     }
-    addHw(qs61::ButtonId::COMPARE,    "COMPARE",     { kMatrixX0 + 10 * kMatrixStep, kMatrixBotY, kMatrixBtnW, kMatrixBtnH }, 6.7f, false);
-    addHw(qs61::ButtonId::SEQ_SELECT, "SEQ\nSELECT", { kMatrixX0 + 11 * kMatrixStep, kMatrixBotY, kMatrixBtnW, kMatrixBtnH }, 7.0f, false);
-    addHw(qs61::ButtonId::SEQ_START,  "SEQ\nSTART",  { kMatrixX0 + 12 * kMatrixStep, kMatrixBotY, kMatrixBtnW, kMatrixBtnH }, 7.0f, false);
+    addHw(qs61::ButtonId::SEQUENCE,  "SEQ",         { kMatrixX0 + 11 * kMatrixStep, kMatrixBotY, kMatrixBtnW, kMatrixBtnH }, 8.6f, false);
+    addHw(qs61::ButtonId::TRANSPOSE, "TRANS\nPOSE", { kMatrixX0 + 12 * kMatrixStep, kMatrixBotY, kMatrixBtnW, kMatrixBtnH }, 7.0f, false);
 
     qs61BadgeRect_ = { 1200.0f, 322.0f, 204.0f, 48.0f };
 
@@ -566,16 +565,13 @@ void Qs61Panel::paintFrontPanelSilkscreen(juce::Graphics& g) {
     g.fillRect(kMatrixX0, 153.5f, ruleW, 0.8f);
 
     // Subtle Sound-Group category strip neatly tucked between 00..120 and 0..9 for instant VSTi browsing
-    static constexpr const char* kGroupCats[13] = {
-        "PIANO", "CLAV/KY", "RHYTHM", "PERC", "BASS", "STRNG", "BRASS",
-        "WDWIND", "VOICE", "SYN PAD", "LEAD", "SYNTH", "DRUMS"
-    };
     g.setColour(juce::Colour(0xFF8C96A3));
     g.setFont(juce::FontOptions(6.6f, juce::Font::bold));
     for (int i = 0; i < 13; ++i) {
-        g.drawFittedText(kGroupCats[i],
-                         juce::Rectangle<float>(kMatrixX0 + i * kMatrixStep - 1.5f, 196.0f, kMatrixBtnW + 3.0f, 10.0f).toNearestInt(),
-                         juce::Justification::centred, 1, 0.80f);
+        const auto id = static_cast<qs61::ButtonId>(static_cast<int>(qs61::ButtonId::GRP_00) + i);
+        g.drawFittedText(qs61::buttonDef(id).subLabel,
+                         juce::Rectangle<float>(kMatrixX0 + i * kMatrixStep, 196.0f, kMatrixBtnW, 10.0f).toNearestInt(),
+                         juce::Justification::centred, 1, 0.70f);
     }
 
     // 3-Tier Authentic Technical Silkscreen Matrix BELOW 0..9
@@ -992,7 +988,7 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
         g.setColour(juce::Colour(0xFF93EA5E));
         g.strokePath(pathL, juce::PathStrokeType(1.6f));
 
-        const char* busNames[4] = { "CHORUS", "DELAY", "REVERB", "DRIVE" };
+        const char* busNames[4] = { "SEND 1", "SEND 2", "SEND 3", "SEND 4" };
         const juce::Colour busCols[4] = {
             juce::Colour(0xFF7BE65A), juce::Colour(0xFFA8E65C),
             juce::Colour(0xFFEBC64E), juce::Colour(0xFFF2884B)
@@ -1071,6 +1067,13 @@ void Qs61Panel::paint(juce::Graphics& g) {
     }
     paintInspector(g);
     paintDragOverlay(g);
+}
+
+juce::Rectangle<float> Qs61Panel::buttonBounds(qs61::ButtonId id) const {
+    const auto button = std::find_if(hwButtons_.begin(), hwButtons_.end(),
+                                     [id](const HwButtonGeo& b) { return b.id == id; });
+    if (button == hwButtons_.end()) return {};
+    return button->rect;
 }
 
 int Qs61Panel::hitTestHwButton(juce::Point<float> p) const {
@@ -1181,9 +1184,15 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
     }
 
     if (const int b = hitTestHwButton(p); b >= 0) {
+        const auto id = hwButtons_[static_cast<size_t>(b)].id;
+        // A mouse cannot hold TRANSPOSE and press a key, so a click holds it until the next key or click.
+        if (id == qs61::ButtonId::TRANSPOSE) {
+            proc_.uiSetButton(id, !snap_.buttonsDown[static_cast<size_t>(id)]);
+            return;
+        }
         dragMode_ = DragMode::HwButton;
         activeHwBtnIdx_ = b;
-        proc_.uiSetButton(hwButtons_[static_cast<size_t>(b)].id, true);
+        proc_.uiSetButton(id, true);
         repaint();
         return;
     }
@@ -1394,7 +1403,15 @@ void Qs61Panel::mouseMove(const juce::MouseEvent& e) {
         return;
     }
     if (hb >= 0) {
-        onHoverInfo("QS6.1 Button", hwButtons_[static_cast<size_t>(hb)].capLabel, -1, false, false, "Hardware Front Panel Switch");
+        const auto id = hwButtons_[static_cast<size_t>(hb)].id;
+        const char* help = "Hardware Front Panel Switch";
+        if (id >= qs61::ButtonId::GRP_00) {
+            help = "Sets the tens and keeps the last digit, like the hardware: from 025, 70 goes to 075, then 0 goes to 070";
+        }
+        if (id == qs61::ButtonId::TRANSPOSE) {
+            help = "Click, then press a key on this panel: its distance from the third C is the transposition, so that C resets it";
+        }
+        onHoverInfo("QS6.1 Button", qs61::buttonDef(id).label, -1, false, false, help);
         return;
     }
     onHoverInfo({}, {}, -1, false, false, {});

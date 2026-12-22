@@ -157,5 +157,7 @@ if(QS61_BUILD_PLUGIN)
             add_test(NAME qs61_stuck_notes COMMAND AlesisQS61Shot --verify-stuck-notes
                 "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
         endif()
+            add_test(NAME qs61_panel_buttons COMMAND AlesisQS61Shot --verify-buttons
+                "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
     endif()
 endif()

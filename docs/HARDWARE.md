@@ -38,7 +38,10 @@ All addresses, bit layouts, and ASIC protocols documented below were verified di
 
 ## 4. Front Panel Matrix & Analog Multiplexer
 
-### 6x6 Tactile Button Matrix (`0x000F92`)
+### Button Matrix (`0x000F92`)
+- **Switches:** 35 switches in a 6x6 matrix. Column 2, row 0 is empty (keypad schematic, Alesis drawing 9-40-1391). In Edit mode, `< BANK` is COMPARE and `BANK >` is GLOBAL.
+- **Group buttons (`00`..`120`):** They set the tens of the Program number and keep the last digit. From 000, `70` selects 070; from 025, it selects 075 (Reference Manual p. 20).
+- **TRANSPOSE:** While it is held, the next key sets the transposition: its distance from MIDI note 60, the third C.
 - **Columns:** Port 4 (`P4DR @ 0x00FE87`) strobes active-LOW bits `0..5` (`0x7E`, `0x7D`, `0x7B`, `0x77`, `0x6F`, `0x5F`).
 - **Rows:** Port 3 (`P3DR @ 0x00FE86`) returns active-LOW rows on bits `7..2` (firmware applies `NOT.B` and `SHLR.B x2`).
 - **Sustain Pedal:** Port 4 bit 7 (active-LOW).

@@ -9,7 +9,7 @@
 namespace qs61 {
 
 enum class ButtonId : int {
-    PROG = 0, MIX, EDIT, STORE, COMPARE, SEQ_SELECT, SEQ_START,
+    PROG = 0, MIX, EDIT, STORE, SEQUENCE, TRANSPOSE,
     BANK_LEFT, BANK_RIGHT, PAGE_LEFT, PAGE_RIGHT, VALUE_DOWN, VALUE_UP,
     NUM_0, NUM_1, NUM_2, NUM_3, NUM_4, NUM_5, NUM_6, NUM_7, NUM_8, NUM_9,
     GRP_00, GRP_10, GRP_20, GRP_30, GRP_40, GRP_50, GRP_60,
@@ -26,17 +26,16 @@ struct PanelButtonDef {
     int row; // 0..5 (Port 3 bits 2..7)
 };
 
-// Hardware-verified 6x6 Front Panel Button Matrix for Alesis QS6.1 v1.01
+// QS6.1 keypad schematic, Alesis drawing 9-40-1391. Position (2,0) has no switch.
 inline constexpr std::array<PanelButtonDef, static_cast<size_t>(ButtonId::COUNT)> kQs61Buttons = {{
     { ButtonId::PROG,       "PROG",       "PROG",     "PROGRAM",   3, 4 },
     { ButtonId::MIX,        "MIX",        "MIX",      "MULTI",     3, 5 },
     { ButtonId::EDIT,       "EDIT",       "EDIT",     "SELECT",    1, 0 },
     { ButtonId::STORE,      "STORE",      "STORE",    "SAVE",      1, 3 },
-    { ButtonId::COMPARE,    "COMPARE",    "COMPARE",  "ORIG",      2, 0 },
-    { ButtonId::SEQ_SELECT, "SEQ_SELECT", "SEQ",      "SELECT",    2, 1 },
-    { ButtonId::SEQ_START,  "SEQ_START",  "START",    "STOP",      2, 2 },
+    { ButtonId::SEQUENCE,   "SEQUENCE",   "SEQUENCE", "",          2, 1 },
+    { ButtonId::TRANSPOSE,  "TRANSPOSE",  "TRANSPOSE","",          2, 2 },
 
-    { ButtonId::BANK_LEFT,  "BANK_LEFT",  "< BANK",   "PREV",      0, 5 },
+    { ButtonId::BANK_LEFT,  "BANK_LEFT",  "< BANK",   "COMPARE",    0, 5 },
     { ButtonId::BANK_RIGHT, "BANK_RIGHT", "BANK >",   "GLOBAL",    0, 4 },
     { ButtonId::PAGE_LEFT,  "PAGE_LEFT",  "< PAGE",   "",          1, 5 },
     { ButtonId::PAGE_RIGHT, "PAGE_RIGHT", "PAGE >",   "",          1, 2 },
@@ -55,18 +54,18 @@ inline constexpr std::array<PanelButtonDef, static_cast<size_t>(ButtonId::COUNT)
     { ButtonId::NUM_9, "NUM_9", "9", "ENV",      4, 5 },
 
     { ButtonId::GRP_00,  "GRP_00",  "00",  "PIANO",   3, 3 },
-    { ButtonId::GRP_10,  "GRP_10",  "10",  "CLAV/KY", 3, 2 },
-    { ButtonId::GRP_20,  "GRP_20",  "20",  "RHYTHM",  3, 1 },
-    { ButtonId::GRP_30,  "GRP_30",  "30",  "PERC",    3, 0 },
+    { ButtonId::GRP_10,  "GRP_10",  "10",  "CHROMATIC", 3, 2 },
+    { ButtonId::GRP_20,  "GRP_20",  "20",  "ORGAN",   3, 1 },
+    { ButtonId::GRP_30,  "GRP_30",  "30",  "GUITAR",  3, 0 },
     { ButtonId::GRP_40,  "GRP_40",  "40",  "BASS",    5, 0 },
     { ButtonId::GRP_50,  "GRP_50",  "50",  "STRINGS", 5, 1 },
     { ButtonId::GRP_60,  "GRP_60",  "60",  "BRASS",   5, 2 },
-    { ButtonId::GRP_70,  "GRP_70",  "70",  "WDWIND",  5, 3 },
-    { ButtonId::GRP_80,  "GRP_80",  "80",  "VOICE",   5, 4 },
-    { ButtonId::GRP_90,  "GRP_90",  "90",  "SYN PAD", 5, 5 },
-    { ButtonId::GRP_100, "GRP_100", "100", "LEAD",    2, 5 },
-    { ButtonId::GRP_110, "GRP_110", "110", "SYNTH",   2, 4 },
-    { ButtonId::GRP_120, "GRP_120", "120", "DRUMS",   2, 3 }
+    { ButtonId::GRP_70,  "GRP_70",  "70",  "WINDS",   5, 3 },
+    { ButtonId::GRP_80,  "GRP_80",  "80",  "SYNTH 1", 5, 4 },
+    { ButtonId::GRP_90,  "GRP_90",  "90",  "SYNTH 2", 5, 5 },
+    { ButtonId::GRP_100, "GRP_100", "100", "SYNTH 3", 2, 5 },
+    { ButtonId::GRP_110, "GRP_110", "110", "RHYTHM/FX", 2, 4 },
+    { ButtonId::GRP_120, "GRP_120", "120", "DRUMS/PERC", 2, 3 }
 }};
 
 inline const PanelButtonDef& buttonDef(ButtonId id) {

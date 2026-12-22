@@ -610,6 +610,98 @@ int runStuckNoteVerification(const juce::File& rom) {
     return fails;
 }
 
+// Clicks every button where the panel draws it and checks that the firmware does what the label says.
+int runButtonVerification(const juce::File& rom) {
+    using qs61::ButtonId;
+    int fails = 0;
+    auto check = [&](bool cond, const juce::String& msg) {
+        std::printf("%s: %s\n", cond ? "ok" : "QS61 BUTTON FAIL", msg.toRawUTF8());
+        if (!cond) ++fails;
+    };
+    if (!rom.existsAsFile()) {
+        std::printf("QS61 Button Verification: SKIPPED (no QS6.1 firmware at %s)\n", rom.getFullPathName().toRawUTF8());
+        return 0;
+    }
+
+    auto proc = makeOrganProcessor(rom);
+    qs61ui::Qs61Panel panel(*proc);
+    panel.setSize(qs61ui::Qs61Panel::kLogicalW, panel.currentLogicalH());
+    auto settle = [&] {
+        renderPeak(*proc, {}, 0.6);
+        panel.refreshSnapshot();
+        return proc->getUiSnapshot(false);
+    };
+    auto click = [&](ButtonId id) {
+        const auto pos = panel.buttonBounds(id).getCentre();
+        const auto now = juce::Time::getCurrentTime();
+        const juce::MouseEvent event(juce::Desktop::getInstance().getMainMouseSource(), pos,
+                                     juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     &panel, &panel, now, pos, now, 1, false);
+        panel.mouseDown(event);
+        renderPeak(*proc, {}, 0.02);
+        panel.mouseUp(event);
+        return settle();
+    };
+    auto playKey = [&](int midiNote) {
+        proc->uiSetKey(midiNote, true, 100);
+        renderPeak(*proc, {}, 0.1);
+        proc->uiSetKey(midiNote, false);
+        return settle();
+    };
+    auto lcd = [](const AlesisQs61Processor::UiSnapshot& s) {
+        return juce::String(s.hw.lcd.lines[0]) + "|" + juce::String(s.hw.lcd.lines[1]);
+    };
+    auto checkNumber = [&](const juce::String& action, ButtonId id, int expected) {
+        const auto shown = juce::String(click(id).hw.glass.sevenSegText);
+        check(shown == juce::String(expected).paddedLeft('0', 3), action + " shows " + shown);
+    };
+
+    check(click(ButtonId::MIX).hw.glass.isMix, "MIX enters Mix mode");
+    check(click(ButtonId::PROG).hw.glass.isProg, "PROGRAM enters Program mode");
+
+    click(ButtonId::NUM_0);
+    for (int tens = 0; tens <= 12; ++tens) {
+        const auto id = static_cast<ButtonId>(static_cast<int>(ButtonId::GRP_00) + tens);
+        checkNumber(juce::String("Group ") + qs61::buttonDef(id).label, id, tens * 10);
+    }
+    click(ButtonId::GRP_70);
+    for (int digit = 0; digit <= 9; ++digit) {
+        checkNumber("70 then " + juce::String(digit), static_cast<ButtonId>(static_cast<int>(ButtonId::NUM_0) + digit), 70 + digit);
+    }
+    checkNumber("20 from 079 (manual p. 20)", ButtonId::GRP_20, 29);
+    checkNumber("VALUE up", ButtonId::VALUE_UP, 30);
+    checkNumber("VALUE down", ButtonId::VALUE_DOWN, 29);
+    check(lcd(click(ButtonId::BANK_RIGHT)).contains("PRESET2"), "BANK > steps to Preset 2");
+    check(lcd(click(ButtonId::BANK_LEFT)).contains("PRESET1"), "< BANK steps back to Preset 1");
+
+    const auto edit = click(ButtonId::EDIT);
+    check(edit.hw.glass.isEdit && lcd(edit).contains("SND1:VOICE"), "EDIT SELECT opens Program Edit");
+    const auto nextPage = lcd(click(ButtonId::PAGE_RIGHT));
+    check(nextPage != lcd(edit), "PAGE > turns the page");
+    check(lcd(click(ButtonId::PAGE_LEFT)) == lcd(edit), "< PAGE turns it back");
+    click(ButtonId::PROG);
+    check(lcd(click(ButtonId::STORE)).contains("Save Program"), "STORE offers to save the Program");
+    click(ButtonId::PROG);
+    const auto sequence = lcd(click(ButtonId::SEQUENCE));
+    check(sequence.containsIgnoreCase("seq"), "SEQ opens Sequence mode: " + sequence);
+    click(ButtonId::SEQUENCE);
+
+    const auto held = click(ButtonId::TRANSPOSE);
+    constexpr auto kTranspose = static_cast<size_t>(ButtonId::TRANSPOSE);
+    check(held.buttonsDown[kTranspose] && lcd(held).contains("Transpose"), "TRANSPOSE stays down after a click: " + lcd(held));
+    const auto upFive = playKey(65);
+    check(!upFive.buttonsDown[kTranspose], "A key releases TRANSPOSE");
+    const auto shown = lcd(click(ButtonId::TRANSPOSE));
+    check(shown.contains("05"), "The key set the transposition: " + shown);
+    playKey(60);
+    const auto reset = lcd(click(ButtonId::TRANSPOSE));
+    check(reset.contains("00"), "The third C resets it: " + reset);
+    check(!click(ButtonId::TRANSPOSE).buttonsDown[kTranspose], "A second click releases TRANSPOSE");
+
+    std::printf("QS61 Button Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
+    return fails;
+}
+
 int validateVst3Bundle(const juce::String& vst3Path, bool allowNoRom) {
     juce::File f(vst3Path);
     if (!f.exists()) {
@@ -721,6 +813,9 @@ int main(int argc, char** argv) {
     }
     if (argc >= 3 && juce::String(argv[1]) == "--verify-stuck-notes") {
         return runStuckNoteVerification(juce::File(argv[2])) == 0 ? 0 : 1;
+    }
+    if (argc >= 3 && juce::String(argv[1]) == "--verify-buttons") {
+        return runButtonVerification(juce::File(argv[2])) == 0 ? 0 : 1;
     }
 
     AlesisQs61Processor proc;
