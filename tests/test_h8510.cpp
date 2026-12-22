@@ -1024,6 +1024,28 @@ void testWaveRecipesStacksAndShapes() {
     EXPECT_EQ(footage16.size(), size_t(1));
     EXPECT_TRUE(footage16[0].ratio == 0.5);
     EXPECT_TRUE(qs61::findWaveRecipe("GrndPianoL") == nullptr);
+    const auto threeBars = qs61::recipePartials(*qs61::findWaveRecipe("3 Drawbars"), 16.0);
+    EXPECT_TRUE(threeBars.size() == 3u && std::abs(threeBars[0].amplitude) == 0.5 * std::abs(threeBars[1].amplitude));
+
+    // The sweep has whole cycles, within one sample
+    const auto sweep = qs61::layoutRecipe(*qs61::findWaveRecipe("AcidSweep4"), 47.0);
+    const double sweepCycles = static_cast<double>(sweep.attackLen) * sweep.cycles / sweep.loopLen;
+    EXPECT_TRUE(sweep.attackLen > 0 && std::fabs(sweepCycles - std::round(sweepCycles)) * sweep.loopLen < sweep.cycles);
+
+    const auto levelAt = [](const std::vector<int16_t>& samples, double cycles) {
+        std::complex<double> sum = 0.0;
+        for (size_t i = 0u; i < samples.size(); ++i) {
+            sum += static_cast<double>(samples[i]) * std::polar(1.0, 6.283185307179586 * cycles * static_cast<double>(i) / static_cast<double>(samples.size()));
+        }
+        return std::abs(sum);
+    };
+
+    // J Pad is a saw 3 dB down at its cutoff, harmonic 16 of C4
+    const auto& padRecipe = *qs61::findWaveRecipe("J Pad");
+    const auto padLayout = qs61::layoutRecipe(padRecipe, 60.0);
+    const auto pad = qs61::renderRecipe(padRecipe, padLayout, 20000.0, 1u);
+    const double padHarmonic16 = 16.0 * levelAt(pad, 16.0 * padLayout.cycles) / levelAt(pad, padLayout.cycles);
+    EXPECT_TRUE(std::fabs(padHarmonic16 - std::sqrt(0.5)) < 0.01);
 
     // A synthetic EPROM directory with one wave, Pure Sine, which a SoundFont must not replace
     std::vector<uint8_t> eprom(0x10900u, 0u);
@@ -1072,7 +1094,24 @@ void testWaveRecipesStacksAndShapes() {
 
     const auto toneOf = [](const char* name) { return qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName(name)).toneHz; };
     EXPECT_TRUE(toneOf("BriteRoads") == 0.0f && toneOf("Soft Roads") < toneOf("Dark Roads"));
-    EXPECT_TRUE(!qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName("StringEnsm")).isReshaped);
+    EXPECT_TRUE(!qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName("Pop Brass")).isReshaped);
+
+    // Two equal tones show the treble shelf, and a third frequency shows the breath noise
+    std::vector<int16_t> tones(4410u);
+    for (size_t i = 0u; i < tones.size(); ++i) {
+        const double t = 6.283185307179586 * static_cast<double>(i) / 44100.0;
+        tones[i] = static_cast<int16_t>(8000.0 * (std::sin(400.0 * t) + std::sin(8000.0 * t)));
+    }
+    zone.end = 4410u;
+    const auto shapeTones = [&](const char* name) {
+        return qs61::reshapeSf2Zone(tones.data(), zone, qs61::lookupQs61WaveShape(*qs61::detail::findWaveByName(name))).samples;
+    };
+    const auto strings = shapeTones("StringEnsm");
+    const auto positive = shapeTones("Positive");
+    const auto choir = shapeTones("Soft Ahhs");
+    EXPECT_TRUE(levelAt(strings, 800.0) > 2.0 * levelAt(strings, 40.0));
+    EXPECT_TRUE(levelAt(positive, 800.0) < 0.5 * levelAt(positive, 40.0));
+    EXPECT_TRUE(levelAt(choir, 300.0) > 4.0 * levelAt(strings, 300.0));
 }
 
 void testQCardSlotIsolationAndPriority() {

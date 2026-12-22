@@ -21,7 +21,7 @@ enum class RecipeSource : uint8_t {
     Ring, Noise, PitchedNoise, Crickets
 };
 
-enum class RecipeFilter : uint8_t { Open, Ladder, TwoPole, HighPass, BandPass, Notch };
+enum class RecipeFilter : uint8_t { Open, OnePole, Ladder, TwoPole, HighPass, BandPass, Notch };
 
 // Rebuilds a Sound ROM wave of an oscillator, a drawbar organ or a noise source.
 struct WaveRecipe {
