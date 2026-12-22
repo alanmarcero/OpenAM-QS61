@@ -299,8 +299,8 @@ juce::String inferQs61Category(int bankMsb, int slot, const juce::String& name) 
         return kGmFamilies[std::clamp(slot / 8, 0, 15)];
     }
     static constexpr const char* kQsGroups[13] = {
-        "Keys", "Keys", "Strings", "Pluck", "Bass", "Brass", "Pad",
-        "Strings", "Pad", "Pad", "Lead", "Arp/Seq", "Percussion/Drum"
+        "Keys", "Pluck", "Keys", "Pluck", "Bass", "Strings", "Brass",
+        "Brass", "Pad", "Pad", "Lead", "Arp/Seq", "Percussion/Drum"
     };
     return kQsGroups[std::clamp(slot / 10, 0, 12)];
 }
@@ -1409,6 +1409,20 @@ void AlesisQs61Processor::handleUiKeyStateLocked(int rawNote, int velocityOrNeg,
     }
     uiKeys_[static_cast<size_t>(mapped - 36)] = true;
     board_.keyDown(mapped, shapedVel);
+
+    // This key completes a TRANSPOSE click. Release the button after the firmware reads both.
+    if (board_.panel.isButtonPressed(qs61::ButtonId::TRANSPOSE)) {
+        holdButtonLocked(qs61::ButtonId::TRANSPOSE, 4800, true);
+    }
+}
+
+void AlesisQs61Processor::holdButtonLocked(qs61::ButtonId id, int samples48k, bool releaseWhenDone) {
+    TimedButton* slot = nullptr;
+    for (auto& tb : timedButtons_) {
+        if (tb.active && tb.id == id) { slot = &tb; break; }
+        if (slot == nullptr && !tb.active) slot = &tb;
+    }
+    if (slot != nullptr) *slot = { id, samples48k, true, releaseWhenDone };
 }
 
 void AlesisQs61Processor::drainUiCommandsLocked(const suite::RtSettings& rt) {
@@ -1420,12 +1434,7 @@ void AlesisQs61Processor::drainUiCommandsLocked(const suite::RtSettings& rt) {
                 const auto bid = static_cast<qs61::ButtonId>(cmd.arg1);
                 if (cmd.arg2 != 0) {
                     board_.setButton(bid, true);
-                    TimedButton* slot = nullptr;
-                    for (auto& tb : timedButtons_) {
-                        if (tb.active && tb.id == bid) { slot = &tb; break; }
-                        if (slot == nullptr && !tb.active) slot = &tb;
-                    }
-                    if (slot != nullptr) *slot = { bid, kMinHold48k, true, false };
+                    holdButtonLocked(bid, kMinHold48k, false);
                     break;
                 }
                 bool deferred = false;
@@ -1442,19 +1451,15 @@ void AlesisQs61Processor::drainUiCommandsLocked(const suite::RtSettings& rt) {
             case CmdType::ButtonTap: {
                 const auto bid = static_cast<qs61::ButtonId>(cmd.arg1);
                 board_.setButton(bid, true);
-                TimedButton* slot = nullptr;
-                for (auto& tb : timedButtons_) {
-                    if (tb.active && tb.id == bid) { slot = &tb; break; }
-                    if (slot == nullptr && !tb.active) slot = &tb;
-                }
-                if (slot != nullptr) *slot = { bid, cmd.arg2, true, true };
+                holdButtonLocked(bid, cmd.arg2, true);
                 break;
             }
             case CmdType::KeyState:
                 handleUiKeyStateLocked(cmd.arg1, cmd.arg2, rt);
                 break;
             case CmdType::AuditionChord: {
-                if (!board_.romLoaded) break;
+                // With TRANSPOSE down, the chord would set the transposition
+                if (!board_.romLoaded || board_.panel.isButtonPressed(qs61::ButtonId::TRANSPOSE)) break;
                 static constexpr int kNotes[6] = { 48, 55, 60, 64, 67, 71 };
                 for (int n : kNotes) {
                     board_.keyDown(n, 108);

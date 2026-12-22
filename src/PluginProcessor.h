@@ -327,6 +327,7 @@ private:
     void emitNoteOffLocked(uint8_t ch0, int rawNote, int relVel, const suite::RtSettings& rt);
     const ActiveNote* pickMonoWinnerLocked(uint8_t ch0, int notePriority) const noexcept;
     void handleUiKeyStateLocked(int rawNote, int velocityOrNeg, const suite::RtSettings& rt);
+    void holdButtonLocked(qs61::ButtonId id, int samples48k, bool releaseWhenDone);
     void drainUiCommandsLocked(const suite::RtSettings& rt);
     void queuePendingMidi(const juce::MidiBuffer& midiMessages) noexcept;
     void drainPendingMidiLocked(const suite::RtSettings& rt);

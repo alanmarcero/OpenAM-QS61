@@ -49,6 +49,8 @@ public:
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
     void refreshSnapshot();
     void setPreviewSnapshot(const AlesisQs61Processor::UiSnapshot& snap);
+    // In logical pixels (kLogicalW x currentLogicalH()). Empty if the panel does not draw the button.
+    juce::Rectangle<float> buttonBounds(qs61::ButtonId id) const;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
