@@ -18,6 +18,7 @@ project(AlesisQS61 VERSION ${QS61_VERSION} LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/Zc:lambda>)
 
 include(CTest)
 enable_testing()
@@ -132,6 +133,7 @@ if(QS61_BUILD_PLUGIN)
             Qs61PresetData
             juce::juce_audio_utils
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
         PUBLIC
             juce::juce_recommended_config_flags)
 
@@ -160,6 +162,7 @@ if(QS61_BUILD_PLUGIN)
             juce::juce_audio_utils
             juce::juce_audio_processors
             juce::juce_gui_extra
+            $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
         add_test(NAME qs61_ui_suite_checks COMMAND AlesisQS61Shot --verify-ui)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
