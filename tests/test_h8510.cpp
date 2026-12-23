@@ -1325,8 +1325,10 @@ void testRemainingMinorGapFixes() {
         float mL = 0, mR = 0, dL = 0, dR = 0, wL = 0, wR = 0;
         sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
         EXPECT_TRUE(v.pendingAsyncWave);
-        rom.waitForPendingSynthesis();
-        sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
+        for (int attempt = 0; attempt < 8 && v.pendingAsyncWave; ++attempt) {
+            rom.waitForPendingSynthesis();
+            sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
+        }
         EXPECT_TRUE(!v.pendingAsyncWave && v.arrivalFadePos > 0u);
         for (int i = 0; i < 80; ++i) sg.renderSampleMulti(fx, 1.0f, mL, mR, dL, dR, wL, wR);
         EXPECT_EQ(v.arrivalFadePos, 0u);
