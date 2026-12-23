@@ -43,6 +43,10 @@ Pass `--out-dir <path>` to save it to another auto-discovery directory (such as 
 
 You can also click **LOAD ROM** or **+ SROM / SF2** (right-click **+ SROM / SF2** to unload the active `.sf2`), load QCards via **QCard Slot A / B** in the Patch Browser, or drag and drop a `.bin`, `.rom`, `.img`, `.srom`, `.sf2`, `.syx`, `.qs61patch`, or `.zip` directly onto the window.
 
+### Bundled patch bank
+
+OpenAM-QS61 bundles **`Alan M Bank A`** (`presets/Alan_M_QS61_Bank_A.syx`, 128 programs translated from Alan Marcero's Prophet '08, JP-08, SH-01A, and Slim Phatty banks) as the default User Bank on startup while keeping all firmware Preset and QCard banks selectable in the Patch Browser.
+
 ## Screenshots
 
 Live emulator with the collapsible Silicon Hardware Inspector showing H8/510 registers, disassembly, 64-voice SG ASIC activity bars, FX bus meters, and dual-trace 48 kHz oscilloscope (`TrueStereo`, `PRESET1 000`):
