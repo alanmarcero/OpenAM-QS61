@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -913,6 +914,38 @@ int main() {
         EXPECT_EQ(echo - direct, 57120);
         EXPECT_TRUE(*direct > 0.01 && *echo > 0.001);
         EXPECT_TRUE(*std::max_element(reverbB.begin(), reverbB.end()) > 0.01);
+
+        // Smooth H8/510 + SG ASIC release tail across 10 ms RMS windows on both TrueStereo (000) and fast-release Rayz Roadz (005)
+        pressBtn(qs, qs61::ButtonId::PROG);
+        const std::array<uint8_t, 2> releaseProgs{{ 0u, 5u }};
+        std::for_each(releaseProgs.begin(), releaseProgs.end(), [&](uint8_t prog) {
+            selectBankProg(qs, 1, prog, 200.0);
+            qs.fxAsic.fxWetScale = 0.0f;
+            qs.fxAsic.clearAudioState();
+            constexpr int kWin = 480;
+            std::vector<float> wL(kWin), wR(kWin);
+            std::vector<float> holdL(kWin * 20), holdR(kWin * 20);
+            qs.noteOnMidi(60, 112, 0);
+            qs.renderAudio48k(holdL.data(), holdR.data(), kWin * 20);
+            qs.noteOffMidi(60, 0);
+
+            std::vector<double> relDb(85);
+            std::generate(relDb.begin(), relDb.end(), [&] {
+                qs.renderAudio48k(wL.data(), wR.data(), kWin);
+                const double sumSq = std::inner_product(wL.begin(), wL.end(), wL.begin(), 0.0)
+                                   + std::inner_product(wR.begin(), wR.end(), wR.begin(), 0.0);
+                const double rms = std::sqrt(sumSq / static_cast<double>(2 * kWin));
+                return 20.0 * std::log10(std::max(rms, 1.0e-9));
+            });
+            const auto cliffIt = std::adjacent_find(relDb.begin(), relDb.end(), [](double prev, double next) {
+                return prev > -55.0 && (prev - next) > 15.0;
+            });
+            const auto tailCount = std::count_if(relDb.begin(), relDb.end(), [](double db) {
+                return db < -60.0 && db > -90.0;
+            });
+            EXPECT_TRUE(relDb.front() > -45.0 && relDb.back() < -85.0);
+            EXPECT_TRUE(cliffIt == relDb.end() && tailCount >= 2);
+        });
     }
 
     if (gFailures == 0) {

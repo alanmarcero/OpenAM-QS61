@@ -19,11 +19,11 @@ constexpr float kPanR[7] = {
 
 constexpr float kVoiceGain = 0.22f;
 constexpr float kFastRampCoeff = 1.0f / 16.0f;
-constexpr float kNormalRampCoeff = 1.0f / 32.0f; // Reaches ~95.3% over one 2 ms (96-sample) tick
+constexpr float kNormalRampCoeff = 1.0f / 384.0f; // Smoothly interpolates 16 ms (768-sample) per-voice H8/510 envelope ticks
 constexpr float kMaxFilterPole = 65535.0f / 65536.0f;
 constexpr float kStealPollDecay = 0.85f;
 constexpr uint8_t kMaxStealPolls = 30u;
-constexpr uint8_t kDeclickSamples = 128u; // ~2.67 ms linear fade-out at 48 kHz
+constexpr uint16_t kDeclickSamples = 384u; // ~8.0 ms linear fade-out at 48 kHz
 constexpr uint8_t kArrivalFadeSamples = 64u; // ~1.33 ms fade-in on late async cache arrival
 constexpr uint32_t kVirtualAudioBaseAddr = 0x020000u;
 
@@ -651,7 +651,7 @@ void AlesisSgAsic::stepSilentFrame() {
         const float rampCoeff = ((v.routeReg & 0x03u) == 0x01u) ? kFastRampCoeff : kNormalRampCoeff;
         v.ampCur += (static_cast<float>(v.ampTarget) - v.ampCur) * rampCoeff;
         v.filterCur += (static_cast<float>(v.filterTarget) - v.filterCur) * rampCoeff;
-        if (v.ampCur < 1.0f && v.ampTarget == 0) v.ampCur = 0.0f;
+        if (v.ampCur < 0.05f && v.ampTarget == 0) v.ampCur = 0.0f;
         if (v.filterTarget == 0 && v.filterCur < 1e-20f) v.filterCur = 0.0f;
         v.lastSample = 0.0f;
         const bool useExternalVoice = useExternal || v.startAddr >= Qs61SoundRom::kInternalWordLimit;
@@ -711,7 +711,7 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
 
         uint32_t cacheGen = useExternalVoice ? 0u : soundRom_.cacheGeneration();
 
-        if (v.ampCur < 1.0f && v.ampTarget == 0) {
+        if (v.ampCur < 0.05f && v.ampTarget == 0) {
             v.ampCur = 0.0f;
             v.lastSample = 0.0f;
             advanceVoicePositionOnly(v, bounds, step, useExternalVoice, cacheGen);

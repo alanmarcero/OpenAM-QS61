@@ -96,7 +96,7 @@ private:
     struct DeclickRamp {
         float value = 0.0f;
         float step = 0.0f;
-        uint8_t samplesLeft = 0;
+        uint16_t samplesLeft = 0;
     };
 
     uint32_t readLatch24() const;
