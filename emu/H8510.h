@@ -33,7 +33,7 @@ struct CpuSnapshot {
 };
 
 /**
- * Clean-room Hitachi H8/510 (HD6415108) CPU Core — Maximum Mode (24-bit paged addressing)
+ * Clean-room H8/510 (HD6415108) CPU Core — Maximum Mode (24-bit paged addressing)
  */
 class H8510Cpu {
 public:

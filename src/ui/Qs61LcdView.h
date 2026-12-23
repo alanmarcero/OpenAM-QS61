@@ -7,10 +7,10 @@
 namespace qs61ui {
 
 /**
- * Authentic Alesis QS6.1 Backlit Yellow-Green HD44780 LCD Renderer &
+ * QS6.1 Backlit Yellow-Green HD44780 LCD Renderer &
  * Silkscreened Black Acrylic Bezel.
  *
- * Paints the exact physical Alesis glass layout:
+ * Paints the physical QS6.1 glass layout:
  *  - Left: 3-digit 7-segment Program/Mix readout + MIX / PROG / EDIT(ED) annunciators
  *  - Right top: 2x14 (or 2x16) 5x8 dot-matrix grid + Controller A-D 8-segment bar graphs
  *  - Right bottom: 16 circled MIDI channel activity indicators (1..16)

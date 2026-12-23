@@ -26,7 +26,7 @@ struct PanelButtonDef {
     int row; // 0..5 (Port 3 bits 2..7)
 };
 
-// QS6.1 keypad schematic, Alesis drawing 9-40-1391. Position (2,0) has no switch.
+// QS6.1 keypad schematic, drawing 9-40-1391. Position (2,0) has no switch.
 inline constexpr std::array<PanelButtonDef, static_cast<size_t>(ButtonId::COUNT)> kQs61Buttons = {{
     { ButtonId::PROG,       "PROG",       "PROG",     "PROGRAM",   3, 4 },
     { ButtonId::MIX,        "MIX",        "MIX",      "MULTI",     3, 5 },
@@ -73,7 +73,7 @@ inline const PanelButtonDef& buttonDef(ButtonId id) {
 }
 
 /**
- * Alesis QS6.1 Front Panel Matrix (6x6 Buttons), 4-Way Muxed ADC Sliders/Wheels, & Sustain Pedal
+ * QS6.1 Front Panel Matrix (6x6 Buttons), 4-Way Muxed ADC Sliders/Wheels, & Sustain Pedal
  */
 class Qs61Panel {
 public:

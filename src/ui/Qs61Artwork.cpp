@@ -171,108 +171,141 @@ juce::Image buildChassisBackdrop(int width, int height, float topBarH, float che
     g.setColour(juce::Colour(0xBB050608));
     g.fillRect(innerX, static_cast<float>(height) - 2.0f, innerW, 2.0f);
 
-    // Left and right sculpted Alesis matte charcoal end cheeks
+    // Left and right sculpted matte charcoal end cheeks
     paintEndCheekStrip(g, { 0.0f, 0.0f, cheekW, static_cast<float>(height) }, true, keybedTop - 4.0f);
     paintEndCheekStrip(g, { static_cast<float>(width) - cheekW, 0.0f, cheekW, static_cast<float>(height) }, false, keybedTop - 4.0f);
 
     return img;
 }
 
-void drawAlesisLogo(juce::Graphics& g, juce::Rectangle<float> bounds) {
-    // Authentic geometric ALESIS wordmark (drawn cleanly with crisp metallic-white fill)
+void drawBrandLogo(juce::Graphics& g, juce::Rectangle<float> bounds) {
+    // Geometric OPENAM wordmark in brushed metallic-white silkscreen ink
     const float x = bounds.getX();
     const float y = bounds.getY();
     const float h = bounds.getHeight();
-    const float stroke = h * 0.19f;
-
-    juce::ColourGradient logoGrad(
-        juce::Colour(0xFFF3F6FA), x, y,
-        juce::Colour(0xFFBCC4CE), x, y + h, false);
-    g.setGradientFill(logoGrad);
-
-    // Letter 'A' — iconic slanted triangular Alesis A with floating inner bar
-    {
-        const float aw = h * 1.15f;
-        juce::Path a;
-        a.startNewSubPath(x, y + h);
-        a.lineTo(x + aw * 0.68f, y + h * 0.04f);
-        a.quadraticTo(x + aw * 0.85f, y - h * 0.04f, x + aw * 0.94f, y + h * 0.14f);
-        a.lineTo(x + aw * 0.94f, y + h);
-        a.lineTo(x + aw * 0.74f, y + h);
-        a.lineTo(x + aw * 0.74f, y + h * 0.76f);
-        a.lineTo(x + aw * 0.40f, y + h * 0.76f);
-        a.lineTo(x + aw * 0.50f, y + h * 0.58f);
-        a.lineTo(x + aw * 0.74f, y + h * 0.58f);
-        a.lineTo(x + aw * 0.74f, y + h * 0.25f);
-        a.lineTo(x + aw * 0.23f, y + h);
-        a.closeSubPath();
-        g.fillPath(a);
-    }
-
-    const float topY = y + h * 0.20f;
+    const float topY = y + h * 0.16f;
     const float botY = y + h;
     const float chH = botY - topY;
-    const float r = chH * 0.28f;
+    const float stroke = chH * 0.195f;
+    const float s2 = stroke * 0.5f;
+    const float r = chH * 0.26f;
     const float midY = topY + chH * 0.50f;
-    float cx = x + h * 1.24f;
+    const float gap = chH * 0.18f;
 
-    // 'L'
+    juce::ColourGradient logoGrad(
+        juce::Colour(0xFFF3F6FA), x, topY,
+        juce::Colour(0xFFBCC4CE), x, botY, false);
+    g.setGradientFill(logoGrad);
+
+    const juce::PathStrokeType curvedStroke(stroke, juce::PathStrokeType::curved, juce::PathStrokeType::butt);
+    float cx = x;
+
+    // 'O'
     {
-        const float w = chH * 0.92f;
+        const float w = chH * 0.94f;
         juce::Path p;
-        p.startNewSubPath(cx + stroke * 0.5f, topY);
-        p.lineTo(cx + stroke * 0.5f, botY - r);
-        p.quadraticTo(cx + stroke * 0.5f, botY - stroke * 0.5f, cx + r + stroke * 0.3f, botY - stroke * 0.5f);
-        p.lineTo(cx + w, botY - stroke * 0.5f);
-        g.strokePath(p, juce::PathStrokeType(stroke, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
-        cx += w + h * 0.14f;
+        p.addRoundedRectangle(cx + s2, topY + s2, w - stroke, chH - stroke, r);
+        g.strokePath(p, curvedStroke);
+        cx += w + gap;
+    }
+
+    // 'P'
+    {
+        const float w = chH * 0.88f;
+        const float bowlBot = topY + chH * 0.58f;
+        const float pr = (bowlBot - topY) * 0.42f;
+        g.fillRect(cx, topY, stroke, chH);
+        juce::Path p;
+        p.startNewSubPath(cx + s2, topY + s2);
+        p.lineTo(cx + w - pr, topY + s2);
+        p.quadraticTo(cx + w - s2, topY + s2, cx + w - s2, topY + pr);
+        p.lineTo(cx + w - s2, bowlBot - pr);
+        p.quadraticTo(cx + w - s2, bowlBot - s2, cx + w - pr, bowlBot - s2);
+        p.lineTo(cx + s2, bowlBot - s2);
+        g.strokePath(p, curvedStroke);
+        cx += w + gap;
     }
 
     // 'E'
     {
-        const float w = chH * 1.02f;
+        const float w = chH * 0.88f;
         juce::Path p;
-        p.startNewSubPath(cx + w, topY + stroke * 0.5f);
-        p.lineTo(cx + r, topY + stroke * 0.5f);
-        p.quadraticTo(cx + stroke * 0.5f, topY + stroke * 0.5f, cx + stroke * 0.5f, topY + r);
-        p.lineTo(cx + stroke * 0.5f, botY - r);
-        p.quadraticTo(cx + stroke * 0.5f, botY - stroke * 0.5f, cx + r, botY - stroke * 0.5f);
-        p.lineTo(cx + w, botY - stroke * 0.5f);
-        g.strokePath(p, juce::PathStrokeType(stroke, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
-        g.fillRect(cx + stroke * 0.5f, midY - stroke * 0.45f, w * 0.88f, stroke * 0.9f);
-        cx += w + h * 0.15f;
+        p.startNewSubPath(cx + w, topY + s2);
+        p.lineTo(cx + r, topY + s2);
+        p.quadraticTo(cx + s2, topY + s2, cx + s2, topY + r);
+        p.lineTo(cx + s2, botY - r);
+        p.quadraticTo(cx + s2, botY - s2, cx + r, botY - s2);
+        p.lineTo(cx + w, botY - s2);
+        g.strokePath(p, curvedStroke);
+        g.fillRect(cx + s2, midY - stroke * 0.45f, w * 0.86f, stroke * 0.9f);
+        cx += w + gap;
     }
 
-    // Helper for rounded-S
-    auto drawS = [&](float sx) {
-        const float w = chH * 0.98f;
-        const float s2 = stroke * 0.5f;
-        const float sr = chH * 0.24f;
+    // 'N'
+    {
+        const float w = chH * 0.94f;
         juce::Path p;
-        p.startNewSubPath(sx + w, topY + s2);
-        p.lineTo(sx + sr, topY + s2);
-        p.quadraticTo(sx + s2, topY + s2, sx + s2, topY + sr);
-        p.quadraticTo(sx + s2, midY, sx + sr, midY);
-        p.lineTo(sx + w - sr, midY);
-        p.quadraticTo(sx + w - s2, midY, sx + w - s2, botY - sr);
-        p.quadraticTo(sx + w - s2, botY - s2, sx + w - sr, botY - s2);
-        p.lineTo(sx, botY - s2);
-        g.strokePath(p, juce::PathStrokeType(stroke, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
-        return w;
-    };
+        p.startNewSubPath(cx, botY);
+        p.lineTo(cx, topY);
+        p.lineTo(cx + stroke * 1.08f, topY);
+        p.lineTo(cx + w - stroke, botY - chH * 0.28f);
+        p.lineTo(cx + w - stroke, topY);
+        p.lineTo(cx + w, topY);
+        p.lineTo(cx + w, botY);
+        p.lineTo(cx + w - stroke * 1.08f, botY);
+        p.lineTo(cx + stroke, topY + chH * 0.28f);
+        p.lineTo(cx + stroke, botY);
+        p.closeSubPath();
+        g.fillPath(p);
+        cx += w + gap;
+    }
 
-    cx += drawS(cx) + h * 0.16f;
+    // 'A'
+    {
+        const float w = chH * 1.04f;
+        juce::Path p;
+        p.setUsingNonZeroWinding(false);
+        p.startNewSubPath(cx, botY);
+        p.lineTo(cx + w * 0.39f, topY);
+        p.lineTo(cx + w * 0.61f, topY);
+        p.lineTo(cx + w, botY);
+        p.lineTo(cx + w - stroke * 1.08f, botY);
+        p.lineTo(cx + w * 0.70f, topY + chH * 0.74f);
+        p.lineTo(cx + w * 0.30f, topY + chH * 0.74f);
+        p.lineTo(cx + stroke * 1.08f, botY);
+        p.closeSubPath();
 
-    // 'I'
-    g.fillRect(cx, topY, stroke, chH);
-    cx += stroke + h * 0.16f;
+        p.startNewSubPath(cx + w * 0.50f, topY + chH * 0.22f);
+        p.lineTo(cx + w * 0.635f, topY + chH * 0.57f);
+        p.lineTo(cx + w * 0.365f, topY + chH * 0.57f);
+        p.closeSubPath();
+        g.fillPath(p);
+        cx += w + gap;
+    }
 
-    // 'S'
-    drawS(cx);
+    // 'M'
+    {
+        const float w = chH * 1.14f;
+        juce::Path p;
+        p.startNewSubPath(cx, botY);
+        p.lineTo(cx, topY);
+        p.lineTo(cx + stroke * 1.12f, topY);
+        p.lineTo(cx + w * 0.50f, topY + chH * 0.52f);
+        p.lineTo(cx + w - stroke * 1.12f, topY);
+        p.lineTo(cx + w, topY);
+        p.lineTo(cx + w, botY);
+        p.lineTo(cx + w - stroke, botY);
+        p.lineTo(cx + w - stroke, topY + chH * 0.30f);
+        p.lineTo(cx + w * 0.50f, topY + chH * 0.76f);
+        p.lineTo(cx + stroke, topY + chH * 0.30f);
+        p.lineTo(cx + stroke, botY);
+        p.closeSubPath();
+        g.fillPath(p);
+    }
 }
 
 void drawQs61Badge(juce::Graphics& g, juce::Rectangle<float> bounds) {
-    // Authentic Alesis QS6.1 double-line hollow geometric emblem + tracked subtitle
+    // QS6.1 double-line hollow geometric emblem + tracked subtitle
     const float x = bounds.getX();
     const float y = bounds.getY();
     const float w = bounds.getWidth();
@@ -288,7 +321,7 @@ void drawQs61Badge(juce::Graphics& g, juce::Rectangle<float> bounds) {
     const float gMid = gy + glyphH * 0.50f;
     const float rad = glyphH * 0.28f;
 
-    // 'Q' — wide rounded stadium outline + solid angled diagonal Alesis tail
+    // 'Q' — wide rounded stadium outline + solid angled diagonal tail
     const float qw = w * 0.285f;
     {
         juce::Path qPath;
@@ -406,7 +439,7 @@ void paintHardwareLed(juce::Graphics& g, juce::Point<float> center, float radius
     g.fillEllipse(center.x - radius * 0.45f, center.y - radius * 0.50f, radius * 0.65f, radius * 0.65f);
 }
 
-void paintAlesisWheel(
+void paintWheel(
     juce::Graphics& g,
     juce::Rectangle<float> slotRect,
     float norm0to1,
@@ -429,7 +462,7 @@ void paintAlesisWheel(
         g.drawHorizontalLine(cy, slotRect.getRight() + 0.5f, slotRect.getRight() + 4.0f);
     }
 
-    // Wide smooth pewter-grey rubberized Alesis wheel drum
+    // Wide smooth pewter-grey rubberized wheel drum
     auto wheel = slotRect.reduced(5.0f, 5.5f);
 
     // Drop shadow inside slot cavity
@@ -460,7 +493,7 @@ void paintAlesisWheel(
     g.setGradientFill(sideGrad);
     g.fillRoundedRectangle(wheel, 4.5f);
 
-    // Signature Alesis sculpted concave oval thumb recess that rolls naturally across the wheel arc
+    // Sculpted concave oval thumb recess that rolls naturally across the wheel arc
     const float angleNorm = (0.5f - v) * 2.0f; // -1 (top) .. +1 (bottom)
     const float travelY = wheel.getCentreY() + angleNorm * (wheel.getHeight() * 0.21f);
     const float foreshorten = std::max(0.76f, std::cos(angleNorm * 0.58f));
@@ -505,7 +538,7 @@ void paintAlesisWheel(
                juce::Justification::centred, false);
 }
 
-void paintAlesisSlider(
+void paintSlider(
     juce::Graphics& g,
     juce::Rectangle<float> channelRect,
     juce::Rectangle<float> trackRect,
@@ -538,7 +571,7 @@ void paintAlesisSlider(
     g.setColour(juce::Colour(0xFF14161A));
     g.fillRect(trackRect.getCentreX() - 0.6f, trackRect.getY() + 2.0f, 1.2f, trackRect.getHeight() - 4.0f);
 
-    // Classic Alesis sculpted square/rectangular charcoal saddle fader cap
+    // Sculpted square/rectangular charcoal saddle fader cap
     const float capW = std::min(channelRect.getWidth() - 4.0f, 22.0f);
     const float capH = 22.0f;
     const float minCy = trackRect.getY() + capH * 0.45f;
@@ -569,7 +602,7 @@ void paintAlesisSlider(
     g.setColour(juce::Colour(0xFF14161B));
     g.drawRoundedRectangle(cap, 2.2f, 0.9f);
 
-    // Crisp bright-white horizontal Alesis center index bar
+    // Crisp bright-white horizontal center index bar
     g.setColour(juce::Colour(0xFFF0F3F7));
     g.fillRect(cap.getX() + 1.5f, cap.getCentreY() - 1.1f, cap.getWidth() - 3.0f, 2.2f);
 }
@@ -600,7 +633,7 @@ void paintTactileButton(
         g.fillRoundedRectangle(cap.translated(0.0f, 1.6f), 2.8f);
     }
 
-    // Authentic Alesis soft-touch matte dark-charcoal rubber cap
+    // Soft-touch matte dark-charcoal rubber cap
     const juce::Colour topBase = pressed ? juce::Colour(0xFF1D2025)
                                          : (hovered ? juce::Colour(0xFF393E47) : juce::Colour(0xFF2D3139));
     const juce::Colour botBase = pressed ? juce::Colour(0xFF14161A)
@@ -621,7 +654,7 @@ void paintTactileButton(
         paintHardwareLed(g, { cap.getX() + 7.5f, cap.getY() + 6.5f }, 2.6f, ledOn, ledCol);
     }
 
-    // Crisp white Alesis silkscreen cap legend with crisp geometric vector arrows
+    // Crisp white silkscreen cap legend with geometric vector arrows
     const juce::Colour inkCol = pressed ? juce::Colour(0xFFB5F5A8) : juce::Colour(0xFFE7ECF2);
     g.setColour(inkCol);
     g.setFont(juce::FontOptions(fontSize, juce::Font::bold));

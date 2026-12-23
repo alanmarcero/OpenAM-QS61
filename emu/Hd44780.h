@@ -19,8 +19,8 @@ struct LcdSnapshot {
 };
 
 /**
- * Hitachi HD44780 2x16 Character LCD Controller Emulation
- * Mapped on Alesis QS6.1 at 0x00FF80 (Control/Status) and 0x00FF81 (Data).
+ * HD44780 2x16 Character LCD Controller Emulation
+ * Mapped on QS6.1 at 0x00FF80 (Control/Status) and 0x00FF81 (Data).
  */
 class Hd44780Lcd {
 public:

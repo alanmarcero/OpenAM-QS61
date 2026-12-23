@@ -12,7 +12,7 @@ constexpr double kSampleRate44k1 = 44100.0;
 constexpr double kWarmBootMs = 600.0;
 constexpr size_t kClockModeSramOff = 0x47CBu;
 
-// Output circuit on Alesis drawing 9-40-1387, sheet 3
+// Output circuit on schematic drawing 9-40-1387, sheet 3
 constexpr uint8_t kDacMuteBit = 0x02u; // P3 bit 1 drives SMUTE. Firmware 0x0068DD mutes to change effects.
 constexpr float kDacMuteStep = 1.0f / 1024.0f;
 constexpr float kCouplingCoeff = 5.0e-5f; // Two 47 uF coupling stages, about 0.4 Hz
@@ -461,13 +461,13 @@ bool Qs61Board::loadLiveEditState(const uint8_t* data, size_t len) {
 }
 
 void Qs61Board::buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out) const {
-    // Alesis QS6.1 User Program Dump: F0 00 00 0E 0E 00 <prog 0..127> <400 packed 7-bit bytes from 350B> F7
+    // QS6.1 User Program Dump: F0 00 00 0E 0E 00 <prog 0..127> <400 packed 7-bit bytes from 350B> F7
     out.clear();
     out.reserve(kUserProgSysexLen);
     out.push_back(0xF0);
     out.push_back(0x00);
     out.push_back(0x00);
-    out.push_back(0x0E); // Alesis manufacturer ID
+    out.push_back(0x0E); // SysEx manufacturer ID 00 00 0E
     out.push_back(0x0E); // QS6 / QS6.1 family ID
     out.push_back(0x00); // Opcode 0x00 = User Program Dump (0x01 = Dump Request)
     out.push_back(static_cast<uint8_t>(progNum & 0x7Fu));
@@ -479,7 +479,7 @@ void Qs61Board::buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out
         std::memcpy(raw350.data() + 1, sram.data() + baseOff, kUserProgStride);
     }
 
-    // Alesis QS 7-bit packing (bit-stream LSB first, 56 bits -> 8 x 7-bit MIDI bytes)
+    // QS 7-bit packing (bit-stream LSB first, 56 bits -> 8 x 7-bit MIDI bytes)
     for (size_t blk = 0; blk < kUserProgWireBlocks; ++blk) {
         uint64_t bits = 0;
         for (size_t i = 0; i < 7; ++i) {
@@ -494,7 +494,7 @@ void Qs61Board::buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out
 
 bool Qs61Board::importSysexBytes(const uint8_t* data, size_t len) {
     if (!data || len < 8 || data[0] != 0xF0u) return false;
-    // Forward real Alesis QS SysEx messages directly into H8/510 SCI0 MIDI input
+    // Forward real QS SysEx messages directly into H8/510 SCI0 MIDI input
     if (romLoaded) {
         sendMidi(data, len);
     }

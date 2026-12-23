@@ -11,7 +11,7 @@
 namespace qs61 {
 
 /**
- * Verified Alesis QS6.1 16 MB Sound ROM waveform catalog mapping 1-based
+ * Verified QS6.1 16 MB Sound ROM waveform catalog mapping 1-based
  * (groupId, waveIdx) pairs across all 25 non-empty groups (1,099 waves total;
  * keyboard groups 0..15, 24 and drum-mode groups 48..54, 61, where group 61
  * shares group 24's 90 Rhythm loops) to General MIDI SoundFont presets and
@@ -20,7 +20,7 @@ namespace qs61 {
  * Sources & verification:
  *  - Group directory counts (0x010744), addresses (0x010784), names (0x00947A),
  *    and 21 embedded override headers (0x010002..0x010743) from QS6.1 v1.01 EPROM.
- *  - Official Alesis QS6.1 Reference Manual wave tables (pp. 115-116, 149-150),
+ *  - QS6.1 Reference Manual wave tables (pp. 115-116, 149-150),
  *    cross-checked against all 512 factory presets (P1-P3, GM) and GM drum sets.
  *  - Drum kit entries (gmBank == 128) use standard GM2/GS kit programs
  *    {0, 8, 16, 24, 25, 32, 40, 48} and GM2 percussion notes 27..87, all present

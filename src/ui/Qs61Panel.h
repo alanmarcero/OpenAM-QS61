@@ -17,7 +17,7 @@ bool syncQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc
 void releaseQwertyNotes(std::array<bool, 128>& notesDown, AlesisQs61Processor& proc);
 
 /**
- * Hardware-Authentic Alesis QS6.1 Front Panel, 61-Key Velocity Keyboard,
+ * Hardware-Authentic QS6.1 Front Panel, 61-Key Velocity Keyboard,
  * Integrated VSTi Studio Utility Bar, Drag-and-Drop ROM Loader, and
  * Collapsible Silicon Hardware Inspector.
  */
@@ -150,7 +150,7 @@ private:
     juce::Rectangle<float> statusPillRect_;
     juce::Rectangle<float> meterModuleRect_;
     juce::Rectangle<float> sustainRect_;
-    juce::Rectangle<float> alesisLogoRect_;
+    juce::Rectangle<float> brandLogoRect_;
     juce::Rectangle<float> qs61BadgeRect_;
     juce::Rectangle<float> wheelHousingRect_;
     juce::Rectangle<float> pitchWheelRect_;

@@ -12,7 +12,7 @@ struct FxAsicSnapshot {
     std::array<float, 4> busLevels{};
 };
 
-// Alesis FX ASIC at 0x00FFB0..0x00FFBF. It runs the 128-step microcode that the firmware uploads.
+// QS6.1 FX ASIC at 0x00FFB0..0x00FFBF. It runs the 128-step microcode that the firmware uploads.
 // docs/HARDWARE.md section 9 documents the instruction format.
 class AlesisFxAsic {
 public:

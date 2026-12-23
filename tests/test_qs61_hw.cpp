@@ -120,7 +120,7 @@ constexpr uint32_t kOpAddrMask = 0xFF00FFFFu;
 // cfg 3 (0x018C1A): output writes at 0x77..0x7A, padded with NOP (0x10000000) to 0x7F.
 // cfg 0/1/2/4: output writes at 0x7C..0x7F (00xx0200..08xx0300);
 //   cfg 4 (0x0193B6) has EQ accum 10xxE800 at 0x7A;
-//   cfg 2 (0x0185F8) has 10xx0100 at 0x7A and Leslie header 80xx0400 at 0x00;
+//   cfg 2 (0x0185F8) has 10xx0100 at 0x7A and rotary header 80xx0400 at 0x00;
 //   cfg 0 (0x01659D) has 10xx0100 at 0x7A and pitch block (0x6BBC) at 0x00;
 //   cfg 1 (0x017D58) has fixed header D0xx0400 / 10xx0005 at 0x00..0x01.
 int detectConfigMode(const std::array<uint32_t, 128>& mc) noexcept {
@@ -143,7 +143,7 @@ int detectConfigMode(const std::array<uint32_t, 128>& mc) noexcept {
 int main() {
     auto rom = tryLoadLocalRom();
     if (rom.empty()) {
-        std::printf("test_qs61_hw: SKIPPED (no local Alesis QS6.1 ROM found; set QS61_ROM_PATH to run)\n");
+        std::printf("test_qs61_hw: SKIPPED (no local QS6.1 ROM found; set QS61_ROM_PATH to run)\n");
         return 0;
     }
 
