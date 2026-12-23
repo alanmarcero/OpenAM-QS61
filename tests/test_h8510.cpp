@@ -1412,6 +1412,68 @@ void testFrtTempAndCclraTiming() {
     // Bulk stepping 4*6 + 5 ticks must match tick-by-tick phase (TCNT == 5).
     frt.step(4 * (4 * 6 + 5));
     EXPECT_EQ(frt.tcnt, 5u);
+
+    // Smooth SG ASIC release across 16 ms H8/510 envelope ticks (both fast 2-tick release and multi-step release)
+    qs61::Qs61SoundRom srom;
+    std::vector<uint8_t> pcm(512, 0);
+    int sampleIdx = 0;
+    std::generate(pcm.begin(), pcm.end(), [&]() -> uint8_t {
+        const int frame = sampleIdx / 2;
+        const bool hiByte = (sampleIdx++ & 1) != 0;
+        const auto s = static_cast<int16_t>(std::lround(24000.0 * std::sin(2.0 * 3.14159265358979323846 * frame / 128.0)));
+        const auto u = static_cast<uint16_t>(s);
+        return hiByte ? static_cast<uint8_t>((u >> 8) & 0xFFu) : static_cast<uint8_t>(u & 0xFFu);
+    });
+    srom.loadExternalRom(pcm.data(), pcm.size(), true);
+
+    qs61::AlesisSgAsic sg(srom);
+    qs61::AlesisFxAsic fx;
+    fx.fxWetScale = 0.0f;
+    sg.write8(3, 0);
+    writeSg24(sg, 0x08u, 0u);
+    writeSg24(sg, 0x09u, 0u);
+    writeSg24(sg, 0x0Au, (0u - 128u) & 0xFFFFFFu);
+    sg.write8(6, 0x40u); sg.write8(7, 0x00u); sg.write8(2, 0x0Cu);
+    sg.write8(6, 0x00u); sg.write8(7, 0x00u); sg.write8(2, 0x22u);
+    sg.write8(5, 0x00u); sg.write8(6, 0x00u); sg.write8(2, 0x60u);
+    sg.write8(6, 0x90u); sg.write8(7, 0x00u); sg.write8(2, 0x23u);
+    sg.write8(5, 0x90u); sg.write8(6, 0x00u); sg.write8(2, 0x61u);
+    sg.write8(5, 0x32u); sg.write8(2, 0x42u);
+    sg.write8(5, 0x00u); sg.write8(2, 0x43u);
+    sg.write8(7, 0x01u); sg.write8(2, 0x10u);
+
+    // Emulate H8/510 fast release (ampTarget: 36864 -> 220 at t=0, -> 0 at t=16 ms) across 10 ms RMS windows
+    constexpr int kWin = 480;
+    int renderedFrames = 0;
+    sg.write8(6, 0x00u); sg.write8(7, 220u); sg.write8(2, 0x23u);
+    std::vector<double> fastDb(12);
+    std::vector<float> winL(kWin);
+    std::generate(fastDb.begin(), fastDb.end(), [&] {
+        std::generate(winL.begin(), winL.end(), [&] {
+            if (renderedFrames == 768) {
+                sg.write8(6, 0x00u); sg.write8(7, 0x00u); sg.write8(2, 0x23u);
+            }
+            ++renderedFrames;
+            float l = 0.0f;
+            float r = 0.0f;
+            sg.renderSample(fx, 1.0f, l, r);
+            return l;
+        });
+        const double sumSq = std::inner_product(winL.begin(), winL.end(), winL.begin(), 0.0);
+        const double rms = std::sqrt(sumSq / static_cast<double>(kWin));
+        return 20.0 * std::log10(std::max(rms, 1.0e-9));
+    });
+    const auto fastCliff = std::adjacent_find(fastDb.begin(), fastDb.end(), [](double prev, double next) {
+        return prev > -80.0 && (prev - next) > 14.0;
+    });
+    const auto fastSpike = std::adjacent_find(fastDb.begin(), fastDb.end(), [](double prev, double next) {
+        return next > -85.0 && (next - prev) > 1.5;
+    });
+    const auto fastTail = std::count_if(fastDb.begin(), fastDb.end(), [](double db) {
+        return db < -60.0 && db > -95.0;
+    });
+    EXPECT_TRUE(fastDb.front() > -35.0 && fastDb.back() < -105.0);
+    EXPECT_TRUE(fastCliff == fastDb.end() && fastSpike == fastDb.end() && fastTail >= 2);
 }
 
 } // namespace
