@@ -1197,7 +1197,7 @@ int H8510Cpu::execLdc(int cr, bool w) {
         } else if (cr == 3) {
             br = static_cast<uint8_t>(v & 0xFF);
         } else if (cr == 4) {
-            // Alesis QS IRQ handlers use STC.W EP, @-SP / LDC.W @SP+, EP for EP:DP pair
+            // QS6.1 IRQ handlers use STC.W EP, @-SP / LDC.W @SP+, EP for EP:DP pair
             ep = static_cast<uint8_t>((v >> 8) & 0xFF);
             dp = static_cast<uint8_t>(v & 0xFF);
         } else if (cr == 5) {

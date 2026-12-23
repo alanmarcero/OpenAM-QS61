@@ -9,7 +9,7 @@
 namespace qs61 {
 
 /**
- * Alesis Keyscan ASIC Emulation (Mapped at 0x00FF90..0x00FF91, asserts H8/510 IRQ0)
+ * QS6.1 Keyscan ASIC Emulation (Mapped at 0x00FF90..0x00FF91, asserts H8/510 IRQ0)
  */
 class AlesisKeyscanAsic {
 public:

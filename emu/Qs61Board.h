@@ -49,7 +49,7 @@ struct Qs61BoardSnapshot {
 };
 
 /**
- * Complete Alesis QS6.1 Hardware Mainboard Emulation
+ * Complete QS6.1 Hardware Mainboard Emulation
  */
 class Qs61Board : public MemoryBus {
 public:
@@ -127,7 +127,7 @@ public:
     void saveLiveEditState(std::vector<uint8_t>& out) const;
     bool loadLiveEditState(const uint8_t* data, size_t len);
 
-    // Alesis QS6.1 User Program SysEx dump / import (F0 00 00 0E 0E 00 <prog> <400B> F7)
+    // QS6.1 User Program SysEx dump / import (F0 00 00 0E 0E 00 <prog> <400B> F7)
     void buildProgramSysexDump(uint8_t progNum, std::vector<uint8_t>& out) const;
     bool importSysexBytes(const uint8_t* data, size_t len);
 

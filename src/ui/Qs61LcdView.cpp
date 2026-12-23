@@ -169,7 +169,7 @@ std::array<std::array<uint8_t, 16>, 2> resolveDisplayLines(const qs61::LcdSnapsh
         return lcd.rawCodes;
     }
     std::array<std::array<uint8_t, 16>, 2> fallback{};
-    const char* s0 = "ALESIS QS6.1    ";
+    const char* s0 = "OPENAM QS6.1    ";
     const char* s1 = "DROP ROM FILE   ";
     for (size_t i = 0; i < 16; ++i) {
         fallback[0][i] = static_cast<uint8_t>(s0[i]);
@@ -335,7 +335,7 @@ void Qs61LcdView::paint(
     const qs61::Qs61LcdGlassState& glass,
     bool romLoaded) {
 
-    // 1. Raised glossy black smoked-acrylic Alesis LCD bezel with soft chassis shadow
+    // 1. Raised glossy black smoked-acrylic LCD bezel with soft chassis shadow
     g.setColour(juce::Colour(0xAA000000));
     g.fillRoundedRectangle(bezelBounds.translated(0.0f, 2.5f).expanded(1.0f), 5.0f);
 
@@ -351,7 +351,7 @@ void Qs61LcdView::paint(
     g.setColour(juce::Colour(0xFF050608));
     g.drawRoundedRectangle(bezelBounds.reduced(1.5f), 4.0f, 1.0f);
 
-    // 2. Recessed backlit yellow-green Alesis LCD window
+    // 2. Recessed backlit yellow-green LCD window
     juce::Rectangle<float> glassRect(
         bezelBounds.getX() + 10.0f,
         bezelBounds.getY() + 24.0f,
@@ -362,7 +362,7 @@ void Qs61LcdView::paint(
     g.setColour(juce::Colour(0xFF060A05));
     g.fillRoundedRectangle(glassRect.expanded(1.5f), 2.5f);
 
-    // Luminous warm lime-emerald Alesis backlight (radial glow from center + subtle vertical diffusion)
+    // Luminous warm lime-emerald backlight (radial glow from center + subtle vertical diffusion)
     juce::ColourGradient backlight(
         juce::Colour(0xFFAAD94E), glassRect.getCentreX(), glassRect.getCentreY(),
         juce::Colour(0xFF6EA32B), glassRect.getX(), glassRect.getBottom(),
@@ -411,7 +411,7 @@ void Qs61LcdView::paint(
     // Paint authentic white silkscreen legends on the black acrylic bezel aligned with exact glass columns
     paintBezelSilkscreen(g, bezelBounds, glassRect, leftSplitX, barZone.getX());
 
-    // 3. LEFT ZONE: Authentic Alesis "1 8 8" 7-Segment Program/Mix Number + CLIP + MIX / PROG / EDIT
+    // 3. LEFT ZONE: "1 8 8" 7-Segment Program/Mix Number + CLIP + MIX / PROG / EDIT
     auto modeRow = leftZone.removeFromBottom(14.0f);
     leftZone.removeFromBottom(3.0f);
     const juce::Rectangle<float> clipRect(leftZone.getX(), leftZone.getY() - 1.0f, 22.0f, 8.0f);
@@ -432,7 +432,7 @@ void Qs61LcdView::paint(
     const uint8_t tMask = hasDigits ? glass.tensSegments : 0u;
     const uint8_t oMask = hasDigits ? glass.onesSegments : 0u;
 
-    // Authentic skinny half-width '1' hundreds digit (Alesis QS6.1 programs are 00..127)
+    // Skinny half-width '1' hundreds digit (QS6.1 programs are 00..127)
     paintSevenSegDigit(g, { dx0 - digitW + oneW, dy0, digitW, digitH },
                        oneOn ? 0b0000110u : 0u, inkCol, inkShadow,
                        juce::Colour(0x00000000));

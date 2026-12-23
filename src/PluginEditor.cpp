@@ -31,7 +31,7 @@ int computeFittedWidth(const juce::Component* comp, int logicalW, int logicalH, 
 AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
     : AudioProcessorEditor(&proc), processor_(proc), panel_(proc) {
     setTitle("OpenAM-QS61");
-    setDescription("Hardware-Level Alesis QS6.1 64-Voice Synthesizer Emulator");
+    setDescription("Hardware-Level QS6.1 64-Voice Synthesizer Emulator");
     setWantsKeyboardFocus(false);
 
     addAndMakeVisible(panel_);
@@ -213,7 +213,7 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); };
     cb.onImportFiles = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Import Alesis QS6.1 Patches / SysEx / ROM / SoundFont",
+            "Import QS6.1 Patches / SysEx / ROM / SoundFont",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
             "*.syx;*.qs61patch;*.bin;*.rom;*.img;*.srom;*.sf2;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems,
@@ -230,7 +230,7 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     };
     cb.onExportSyx = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Export Alesis QS6.1 User Program SysEx (.syx)",
+            "Export QS6.1 User Program SysEx (.syx)",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("qs61_program.syx"),
             "*.syx");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -243,7 +243,7 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     };
     cb.onExportZip = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Export Alesis QS6.1 Patch Pack (.zip)",
+            "Export QS6.1 Patch Pack (.zip)",
             juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenAM-QS61-Pack.zip"),
             "*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -261,8 +261,8 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
     cb.onLoadCartridge = [this](const juce::String& slotId) {
         const int slot = (slotId == "qcard_slot_b") ? 1 : 0;
         const juce::String title = (slot == 1)
-            ? "Load Alesis QCard Slot B Expansion ROM (.bin / .rom / .img / .zip)"
-            : "Load Alesis QCard Slot A Expansion ROM (.bin / .rom / .img / .zip)";
+            ? "Load QCard Slot B Expansion ROM (.bin / .rom / .img / .zip)"
+            : "Load QCard Slot A Expansion ROM (.bin / .rom / .img / .zip)";
         fileChooser_ = std::make_unique<juce::FileChooser>(
             title,
             juce::File::getSpecialLocation(juce::File::userHomeDirectory),
@@ -306,7 +306,7 @@ void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
     auto romInfo = processor_.buildHardwareRomInfo();
     romInfo.onBrowseRom = [this] {
         fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Select Alesis QS6.1 Firmware EPROM / 16 MB Sound ROM / SoundFont (.bin / .rom / .img / .srom / .sf2 / .zip)",
+            "Select QS6.1 Firmware EPROM / 16 MB Sound ROM / SoundFont (.bin / .rom / .img / .srom / .sf2 / .zip)",
             juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.bin;*.rom;*.img;*.srom;*.sf2;*.zip");
         fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                                   [safe = juce::Component::SafePointer<AlesisQs61Editor>(this)](const juce::FileChooser& fc) {
@@ -383,7 +383,7 @@ void AlesisQs61Editor::paintOverChildren(juce::Graphics& g) {
     g.drawRoundedRectangle(b, 10.0f, 2.5f);
     g.setFont(juce::Font(juce::FontOptions(22.0f).withStyle("Bold")));
     g.setColour(juce::Colours::white);
-    g.drawText("DROP ALESIS QS6.1 ROM / SROM / SF2 (.BIN / .SF2 / .ZIP) OR SYSEX (.SYX)",
+    g.drawText("DROP QS6.1 ROM / SROM / SF2 (.BIN / .SF2 / .ZIP) OR SYSEX (.SYX)",
                b.toNearestInt(), juce::Justification::centred);
 }
 

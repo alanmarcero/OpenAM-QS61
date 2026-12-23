@@ -1,4 +1,4 @@
-# Builds OpenAM-QS61 (Alesis QS6.1 Hardware-Level Emulator) for Windows (VST3, CLAP, Standalone EXE),
+# Builds OpenAM-QS61 (QS6.1 Hardware-Level Emulator) for Windows (VST3, CLAP, Standalone EXE),
 # macOS (VST3, AU, CLAP, Standalone; Universal arm64+x86_64), and Linux (VST3, LV2, CLAP, Standalone).
 name: build
 

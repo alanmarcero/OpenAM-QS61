@@ -283,7 +283,7 @@ bool stepVoiceWaveform(SgVoiceState& v, const VoiceBounds& bounds, double step,
 }
 
 float applyOnePoleFilter(SgVoiceState& v, float raw) noexcept {
-    // Keith Barr 1-pole non-resonant digital lowpass filter: pole a = filterCur / 65536
+    // 1-pole non-resonant digital lowpass filter: pole a = filterCur / 65536
     const float a = std::clamp(v.filterCur * (1.0f / 65536.0f), 0.0f, kMaxFilterPole);
     float y1 = (1.0f - a) * raw + a * v.filterZ1;
     if (y1 > -1e-20f && y1 < 1e-20f) {

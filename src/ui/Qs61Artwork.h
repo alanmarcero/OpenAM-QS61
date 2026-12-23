@@ -18,24 +18,24 @@ struct HardwarePalette {
 /**
  * Generates the cached horizontally-brushed black anodized aluminum faceplate,
  * machined top utility bezel, lower keybed rail, and sculpted dark-charcoal
- * Alesis QS6.1 side end-cheeks at crisp logical resolution.
+ * QS6.1 side end-cheeks at crisp logical resolution.
  */
 juce::Image buildChassisBackdrop(int width, int height, float topBarH, float cheekW, float keybedTop, float keybedBot);
 
-/** Draws the authentic geometric ALESIS wordmark. */
-void drawAlesisLogo(juce::Graphics& g, juce::Rectangle<float> bounds);
+/** Draws the geometric OPENAM front-panel wordmark. */
+void drawBrandLogo(juce::Graphics& g, juce::Rectangle<float> bounds);
 
-/** Draws the authentic double-line hollow geometric QS6.1 badge and subtitle. */
+/** Draws the double-line hollow geometric QS6.1 badge and subtitle. */
 void drawQs61Badge(juce::Graphics& g, juce::Rectangle<float> bounds);
 
 /** Draws a hardware micro-LED with soft bloom when lit. */
 void paintHardwareLed(juce::Graphics& g, juce::Point<float> center, float radius, bool on, juce::Colour onCol);
 
 /**
- * Draws an authentic Alesis QS6.1 wide smooth pewter-grey rubberized
+ * Draws a QS6.1 wide smooth pewter-grey rubberized
  * Pitch or Modulation wheel with centered concave oval thumb dimple.
  */
-void paintAlesisWheel(
+void paintWheel(
     juce::Graphics& g,
     juce::Rectangle<float> slotRect,
     float norm0to1,
@@ -43,17 +43,17 @@ void paintAlesisWheel(
     bool centerDetent);
 
 /**
- * Draws a single vertical Alesis slider channel with tick graduations,
+ * Draws a single vertical slider channel with tick graduations,
  * dark dust-guard track slot, and sculpted rectangular saddle cap.
  */
-void paintAlesisSlider(
+void paintSlider(
     juce::Graphics& g,
     juce::Rectangle<float> channelRect,
     juce::Rectangle<float> trackRect,
     float value0to1);
 
 /**
- * Draws a tactile Alesis dark-charcoal rubber front-panel button with
+ * Draws a tactile dark-charcoal rubber front-panel button with
  * recessed socket, soft-touch cap bevel, press travel, and optional mode LED.
  * Arrow tokens "^", "v", "<", ">" at the start/end of lines render as crisp
  * geometric triangles.
@@ -72,7 +72,7 @@ void paintTactileButton(
 /** Draws a crisp filled directional triangle arrow (0=up, 1=down, 2=left, 3=right). */
 void drawTriangleArrow(juce::Graphics& g, juce::Point<float> center, float size, int dir, juce::Colour col);
 
-/** Paints a sculpted matte charcoal Alesis side end-cheek over any height. */
+/** Paints a sculpted matte charcoal side end-cheek over any height. */
 void paintEndCheekStrip(juce::Graphics& g, juce::Rectangle<float> r, bool isLeft, float keybedSeamY);
 
 } // namespace qs61ui

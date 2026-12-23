@@ -333,7 +333,7 @@ void Qs61Panel::buildGeometry() {
     }
 
     // 2. Branding & Left Performance Controls (Wheels + 5 Sliders)
-    alesisLogoRect_   = { 36.0f, 68.0f, 114.0f, 24.0f };
+    brandLogoRect_    = { 36.0f, 68.0f, 136.0f, 24.0f };
     wheelHousingRect_ = { 36.0f, 114.0f, 112.0f, 148.0f };
     pitchWheelRect_   = { 42.0f, 120.0f, 46.0f, 136.0f };
     modWheelRect_     = { 96.0f, 120.0f, 46.0f, 136.0f };
@@ -352,7 +352,7 @@ void Qs61Panel::buildGeometry() {
     // 3. Center Hero LCD Bezel (mathematically centered vertically against EDIT/PLAY button rows)
     lcdBezelRect_ = { 490.0f, 143.5f, 284.0f, 130.0f };
 
-    // 4. All 36 Authentic Alesis QS6.1 Front-Panel Tactile Buttons
+    // 4. All 35 Front-Panel Tactile Buttons
     auto addHw = [&](qs61::ButtonId id, const char* label, juce::Rectangle<float> r, float fontSz = 8.4f, bool hasLed = false) {
         hwButtons_.push_back({ id, label, r, fontSz, hasLed });
     };
@@ -546,7 +546,7 @@ void Qs61Panel::paintTopUtilityBar(juce::Graphics& g) {
 }
 
 void Qs61Panel::paintFrontPanelSilkscreen(juce::Graphics& g) {
-    // Authentic subtle rear-jack legends along the top rim of the Alesis brushed panel
+    // Subtle rear-jack legends along the top rim of the brushed panel
     g.setColour(juce::Colour(0xFF6C7480));
     g.setFont(juce::FontOptions(6.6f, juce::Font::bold));
     g.drawText("ON/OFF",                 juce::Rectangle<float>(36.0f,  50.0f, 44.0f, 10.0f), juce::Justification::centredLeft, false);
@@ -559,8 +559,8 @@ void Qs61Panel::paintFrontPanelSilkscreen(juce::Graphics& g) {
     if (snap_.hw.hasExternalSampleRom) cardLabel = "PCMCIA EXPANSION CARDS  [16MB SROM]";
     g.drawText(cardLabel, juce::Rectangle<float>(888.0f, 50.0f, 240.0f, 10.0f), juce::Justification::centredLeft, false);
 
-    // Authentic ALESIS wordmark (top-left above wheels) & QS6.1 double-line badge (bottom-right)
-    drawAlesisLogo(g, alesisLogoRect_);
+    // OPENAM wordmark (top-left above wheels) & QS6.1 double-line badge (bottom-right)
+    drawBrandLogo(g, brandLogoRect_);
     drawQs61Badge(g, qs61BadgeRect_);
 
     // EDIT MODE & PLAY MODE section headers + sub-legends
@@ -651,8 +651,8 @@ void Qs61Panel::paintPerformanceSection(juce::Graphics& g) {
     g.setColour(juce::Colour(0xFF343942));
     g.drawRoundedRectangle(wheelHousingRect_, 4.0f, 1.0f);
 
-    paintAlesisWheel(g, pitchWheelRect_, snap_.pitchWheel, "PITCH", true);
-    paintAlesisWheel(g, modWheelRect_,   snap_.modWheel,   "MODULATION", false);
+    paintWheel(g, pitchWheelRect_, snap_.pitchWheel, "PITCH", true);
+    paintWheel(g, modWheelRect_,   snap_.modWheel,   "MODULATION", false);
 
     // 2. Unified recessed 5-slider bay housing
     g.setColour(juce::Colour(0xFF0E1013));
@@ -668,11 +668,11 @@ void Qs61Panel::paintPerformanceSection(juce::Graphics& g) {
         snap_.sliderD
     };
     for (int i = 0; i < 5; ++i) {
-        paintAlesisSlider(g, faders_[static_cast<size_t>(i)].channelRect,
-                          faders_[static_cast<size_t>(i)].trackRect, vals[i]);
+        paintSlider(g, faders_[static_cast<size_t>(i)].channelRect,
+                    faders_[static_cast<size_t>(i)].trackRect, vals[i]);
     }
 
-    // Authentic Alesis silkscreen under VOLUME and CONTROLLERS A B C D / EDIT VALUE
+    // Silkscreen under VOLUME and CONTROLLERS A B C D / EDIT VALUE
     const float lblY = sliderBayRect_.getBottom() + 5.0f;
     g.setColour(juce::Colour(HardwarePalette::kSilkBright));
     g.setFont(juce::FontOptions(8.0f, juce::Font::bold));
@@ -734,7 +734,7 @@ void Qs61Panel::paintKeyboard(juce::Graphics& g) {
     g.setColour(juce::Colour(0xFF08090B));
     g.fillRect(keyboardRect_);
 
-    // Authentic plush dark-burgundy Alesis keybed felt strip + overhanging shadow
+    // Plush dark-burgundy keybed felt strip + overhanging shadow
     const float feltX = keyboardRect_.getX() + 2.0f;
     const float feltW = keyboardRect_.getWidth() - 4.0f;
     juce::ColourGradient feltGrad(
@@ -883,7 +883,7 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
 
     // Card 1: H8/510 CPU Registers
     juce::Rectangle<float> cCpu(34.0f, cardY, 332.0f, cardH);
-    drawCard(cCpu, "HITACHI H8/510 (HD6415108)  |  10 MHz");
+    drawCard(cCpu, "H8/510 CPU (HD6415108)  |  10 MHz");
     {
         const auto& c = snap_.hw.cpu;
         g.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 11.5f, juce::Font::plain));
@@ -949,9 +949,9 @@ void Qs61Panel::paintInspector(juce::Graphics& g) {
         }
     }
 
-    // Card 3: Alesis SG ASIC 64-Voice Matrix
+    // Card 3: SG ASIC 64-Voice Matrix
     juce::Rectangle<float> cSg(750.0f, cardY, 356.0f, cardH);
-    drawCard(cSg, "ALESIS SG ASIC  |  64 VOICES (" + juce::String(snap_.hw.sg.activeCount) + " ACTIVE)");
+    drawCard(cSg, "QS6.1 SG ASIC  |  64 VOICES (" + juce::String(snap_.hw.sg.activeCount) + " ACTIVE)");
     {
         juce::Rectangle<float> barBox(cSg.getX() + 10.0f, cardY + 30.0f, cSg.getWidth() - 20.0f, 74.0f);
         g.setColour(juce::Colour(0xFF0A0C0F));
@@ -1080,7 +1080,7 @@ void Qs61Panel::paintDragOverlay(juce::Graphics& g) {
     g.setColour(juce::Colour(0xFF9CE85F));
     g.drawRoundedRectangle(box, 8.0f, 2.5f);
     g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
-    g.drawText("DROP ALESIS QS6.1 ROM / SF2 (.bin / .sf2 / .zip)", box.withTrimmedBottom(60.0f), juce::Justification::centred, false);
+    g.drawText("DROP QS6.1 ROM / SF2 (.bin / .sf2 / .zip)", box.withTrimmedBottom(60.0f), juce::Justification::centred, false);
     g.setColour(juce::Colour(0xFFC2E8A8));
     g.setFont(juce::FontOptions(14.0f, juce::Font::plain));
     g.drawText("Supports 512 KB Firmware EPROM, 16 MB Sound ROM, .sf2 SoundFont, .syx, or .qs61patch", box.withTrimmedTop(70.0f), juce::Justification::centred, false);
@@ -1093,7 +1093,7 @@ void Qs61Panel::paint(juce::Graphics& g) {
     const float physScale = std::clamp(g.getInternalContext().getPhysicalPixelScaleFactor() * std::max(scaleX, scaleY), 0.5f, 2.0f);
     g.addTransform(juce::AffineTransform::scale(scaleX, scaleY));
 
-    // Cached brushed black anodized aluminum chassis + sculpted Alesis end cheeks
+    // Cached brushed black anodized aluminum chassis + sculpted end cheeks
     g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
     if (keyboardVisible_) {
         g.drawImageAt(chassisBackdrop_, 0, 0);
@@ -1604,7 +1604,7 @@ void Qs61Panel::openFirmwareChooser() {
     if (fileChooser_ != nullptr) return;
     auto startDir = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
     fileChooser_ = std::make_unique<juce::FileChooser>(
-        "Select Alesis QS6.1 Firmware ROM (.bin / .rom / .img / .zip)", startDir, "*.bin;*.rom;*.img;*.zip");
+        "Select QS6.1 Firmware ROM (.bin / .rom / .img / .zip)", startDir, "*.bin;*.rom;*.img;*.zip");
     fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [safe = juce::Component::SafePointer<Qs61Panel>(this)](const juce::FileChooser& fc) {
             const auto file = fc.getResult();

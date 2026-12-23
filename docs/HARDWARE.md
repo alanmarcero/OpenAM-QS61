@@ -1,10 +1,10 @@
-# Alesis QS6.1 Hardware Architecture Notes
+# QS6.1 Hardware Architecture Notes
 
-All addresses, bit layouts, and ASIC protocols documented below were verified directly against the **Alesis QS6.1 v1.01** firmware EPROM (`checksum 0x1C56`, dated March 8, 1999) and cross-checked with the Hitachi H8/510 (`HD6415108`) Hardware Manual.
+All addresses, bit layouts, and ASIC protocols documented below were verified directly against the **QS6.1 v1.01** firmware EPROM (`checksum 0x1C56`, dated March 8, 1999) and cross-checked with the H8/510 (`HD6415108`) Hardware Manual.
 
 ## 1. Main CPU & Clocks
 
-- **CPU:** Hitachi **H8/510** (`HD6415108`) running in **Maximum Mode** (24-bit paged address space via `CP`, `DP`, `EP`, `TP`, `BR`).
+- **CPU:** **H8/510** (`HD6415108`) running in **Maximum Mode** (24-bit paged address space via `CP`, `DP`, `EP`, `TP`, `BR`).
 - **Master Crystal:** `20.000 MHz` (`10.000 MHz` internal $\phi$ clock).
 - **Audio Sample Rate:** `48,000 Hz` (`~208.333` $\phi$ cycles per sample).
 - **System Tick:** FRT1 (`0x00FEA0..0x00FEA9`) runs at $\phi / 4 = 2.5\text{ MHz}$ with `OCRA = 0x1388` (5000, 2 ms period = 500 Hz, `CCLRA = 1`) and `OCRB = 0x09C4` (2500, 1 ms half-tick). Its `OCIA / OCIB` interrupts (`0x00A098`, demo/card sequencer) are normally masked (`IPRB = 0`); the main loop (`0x000746..0x000773`) polls FRT1 `TSR` (`0x00FEA1`) bit 5 (`OCFA`) to call `0x002B1A`.
@@ -17,9 +17,9 @@ All addresses, bit layouts, and ASIC protocols documented below were verified di
 | `0x080000 – 0x0FFFFF` | 512 KB | Firmware EPROM Mirror | Allows access to Page 0/1 code and tables without colliding with Page 0 I/O (`0x00FE80..0x00FFFF`). |
 | `0x00FE80 – 0x00FF1F` | 160 B | H8/510 On-Chip I/O | Ports 1–8, 8-ch 10-bit ADC, FRT1/FRT2, 8-bit TMR, SCI0 (MIDI), SCI1 (Host Serial), INTC, WCR. |
 | `0x00FF80 – 0x00FF81` | 2 B | HD44780 LCD | `0xFF80` = Command/Status, `0xFF81` = Data. |
-| `0x00FF90 – 0x00FF91` | 2 B | Alesis Keyscan ASIC | 16-bit velocity FIFO read; asserts level-triggered `IRQ0` (vector 32). |
-| `0x00FFA0 – 0x00FFAF` | 16 B | Alesis SG ASIC | 64-voice 48 kHz sound generator + Sound ROM reader. |
-| `0x00FFB0 – 0x00FFBF` | 16 B | Alesis FX ASIC | QuadraVerb-lineage 4-bus stereo multi-effects DSP. |
+| `0x00FF90 – 0x00FF91` | 2 B | Keyscan ASIC | 16-bit velocity FIFO read; asserts level-triggered `IRQ0` (vector 32). |
+| `0x00FFA0 – 0x00FFAF` | 16 B | SG ASIC | 64-voice 48 kHz sound generator + Sound ROM reader. |
+| `0x00FFB0 – 0x00FFBF` | 16 B | FX ASIC | 4-bus stereo multi-effects DSP. |
 | `0x100000 – 0x11FFFF` | 128 KB | Battery-Backed SRAM | Stack (`TP=0x10`), OS state, edit buffers, User Bank (128 Programs + 100 Mixes). Magic `0x9A37` at `0x101862`. |
 
 ## 3. Interrupt Vectors (QS6.1 v1.01)
@@ -39,7 +39,7 @@ All addresses, bit layouts, and ASIC protocols documented below were verified di
 ## 4. Front Panel Matrix & Analog Multiplexer
 
 ### Button Matrix (`0x000F92`)
-- **Switches:** 35 switches in a 6x6 matrix. Column 2, row 0 is empty (keypad schematic, Alesis drawing 9-40-1391). In Edit mode, `< BANK` is COMPARE and `BANK >` is GLOBAL.
+- **Switches:** 35 switches in a 6x6 matrix. Column 2, row 0 is empty (keypad schematic, drawing 9-40-1391). In Edit mode, `< BANK` is COMPARE and `BANK >` is GLOBAL.
 - **Group buttons (`00`..`120`):** They set the tens of the Program number and keep the last digit. From 000, `70` selects 070; from 025, it selects 075 (Reference Manual p. 20).
 - **TRANSPOSE:** While it is held, the next key sets the transposition: its distance from MIDI note 60, the third C.
 - **Columns:** Port 4 (`P4DR @ 0x00FE87`) strobes active-LOW bits `0..5` (`0x7E`, `0x7D`, `0x7B`, `0x77`, `0x6F`, `0x5F`).
@@ -72,7 +72,7 @@ The HD44780 drives a custom backlit QS6.1 glass:
   - **Low byte bit `7`:** `0` = Key On, `1` = Key Off.
   - **High byte (`0..255`):** Keyswitch travel time mapped through ROM velocity curve tables (`0x090AC1` / `0x090BC3`).
 
-## 7. Alesis SG ASIC (`0x00FFA0..0x00FFA8`)
+## 7. SG ASIC (`0x00FFA0..0x00FFA8`)
 
 Voice index `0..63` is selected via `0x00FFA3`; command byte is written to `0x00FFA2` (bit 7 = Read); 8/16/24/32-bit data is transferred through `0x00FFA4..0x00FFA7`.
 
@@ -133,9 +133,9 @@ The embedded headers show how the ROM stores instruments that die away: a short 
 
 A wave can hold up to three velocity layers, and most stacks reuse other waves of the ROM. In an `A/B` name, `A` plays when the key is struck hard. The embedded headers split two layers at `0x58`, `0x60` or `0x68`.
 
-## 9. Alesis FX ASIC (`0x00FFB0..0x00FFBF`)
+## 9. FX ASIC (`0x00FFB0..0x00FFBF`)
 
-The chip runs a 128-step program once per 48 kHz sample. The firmware builds that program for each effects configuration and uploads it, so the emulator executes the microcode and has no effect algorithms of its own. The later Alesis AL3201 uses the same instruction format, and its data sheet (DS3201) describes the arithmetic and the LFOs.
+The chip runs a 128-step program once per 48 kHz sample. The firmware builds that program for each effects configuration and uploads it, so the emulator executes the microcode and has no effect algorithms of its own. The later AL3201 uses the same instruction format, and its data sheet (DS3201) describes the arithmetic and the LFOs.
 
 ### Registers
 
@@ -201,7 +201,7 @@ A configuration change (`0x0068AE..0x006907`) mutes the DAC through Port 3 bit 1
 
 ## 10. Output Circuit
 
-From Alesis drawing 9-40-1387, sheet 3: the DAC ramps its output over 1024 samples when the mute pin changes. After it come two 47 uF coupling stages (about 0.4 Hz) and two RC low-pass stages, which take 2.4 dB off at 20 kHz.
+From schematic drawing 9-40-1387, sheet 3: the DAC ramps its output over 1024 samples when the mute pin changes. After it come two 47 uF coupling stages (about 0.4 Hz) and two RC low-pass stages, which take 2.4 dB off at 20 kHz.
 
 ## 11. Stand-Ins for the Sound ROM
 

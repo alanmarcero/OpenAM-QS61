@@ -3121,7 +3121,7 @@ suite::HardwareRomInfo AlesisQs61Processor::buildHardwareRomInfo() const {
     std::lock_guard<std::mutex> lock(boardMutex_);
     suite::HardwareRomInfo info;
     info.isHardwareEmulator = true;
-    info.expectedFiles = "Alesis_QS6.1_v1.01_1C56.bin (512 KB) + optional 16 MB Sound ROM / .sf2 SoundFont / QCard";
+    info.expectedFiles = "512 KB QS6.1 v1.01 firmware EPROM (.bin / .zip) + optional 16 MB Sound ROM / .sf2 SoundFont / QCard";
     info.loadedPath = juce::String(romFilePath_);
     info.sha256 = juce::String(romSha256_);
     info.crc32Hex = juce::String(romCrc32_);

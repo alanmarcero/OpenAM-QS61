@@ -116,7 +116,7 @@ enum class WaveTimbre {
 
 struct VirtualZoneInfo {
     int groupId = 0;
-    int waveIdx = 1; // 1-based Alesis Sound ROM index
+    int waveIdx = 1; // 1-based Sound ROM index
     std::string name;
     WaveTimbre timbre = WaveTimbre::AnalogSaw;
     double rootMidi = 60.0; // Exact root note + fine/256 for zero-detune pitch lock
@@ -178,7 +178,7 @@ struct SynthWaveCacheEntry {
 };
 
 /**
- * Alesis QS6.1 16 MB Sound ROM & QCard Slot A/B Subsystem
+ * QS6.1 16 MB Sound ROM & QCard Slot A/B Subsystem
  *
  * Internal address space (0x000000..0x7FFFFF) priority order:
  *  1. External 16 MB hardware Sound ROM dump (raw 16-bit PCM & headers).

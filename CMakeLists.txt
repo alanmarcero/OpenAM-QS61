@@ -1,4 +1,4 @@
-# OpenAM-QS61 — Hardware-Level Alesis QS6.1 64-Voice Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
+# OpenAM-QS61 — Hardware-Level QS6.1 64-Voice Synthesizer Emulator (VST3 / AU / LV2 / Standalone)
 cmake_minimum_required(VERSION 3.22)
 
 if(APPLE)

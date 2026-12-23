@@ -317,17 +317,17 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             else if (msg.isController() && msg.getControllerNumber() == 12 && msg.getControllerValue() == 127) ++ccCount;
         }
         check(syxCount == 1 && rtCount == 1 && ccCount == 1,
-              "Phase 0: MidiOutFramer frames split Alesis SysEx + realtime clock + CC without drops");
+              "Phase 0: MidiOutFramer frames split QS6.1 SysEx + realtime clock + CC without drops");
     }
 
-    // 3. Phase 1: Alesis QS6.1 .syx export/import round-trip + PatchBankManager banks/favorites/dedup/zip
+    // 3. Phase 1: QS6.1 .syx export/import round-trip + PatchBankManager banks/favorites/dedup/zip
     {
         const auto tmpDir = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("qs61_verify_tmp");
         tmpDir.createDirectory();
         const auto syxFile = tmpDir.getChildFile("prog42.syx");
         check(proc.exportProgramSysex(syxFile) && syxFile.getSize() == 408,
-              "Phase 1: exportProgramSysex writes valid 408-byte Alesis QS User Program Dump");
-        check(proc2.importPatchFile(syxFile), "Phase 1: importPatchFile parses Alesis QS .syx dump");
+              "Phase 1: exportProgramSysex writes valid 408-byte QS6.1 User Program Dump");
+        check(proc2.importPatchFile(syxFile), "Phase 1: importPatchFile parses QS6.1 .syx dump");
         const auto zipFile = tmpDir.getChildFile("pack.zip");
         check(proc.exportPatchPackZip(zipFile) && zipFile.existsAsFile() && zipFile.getSize() > 32,
               "Phase 1: exportPatchPackZip creates valid portable .zip pack");

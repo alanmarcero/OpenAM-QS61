@@ -6,7 +6,7 @@
 namespace qs61 {
 
 /**
- * Hitachi H8/510 (HD6415108) Interrupt Controller (INTC)
+ * H8/510 (HD6415108) Interrupt Controller (INTC)
  *
  * Vector map (Maximum Mode, 4-byte vectors at 0x000000..0x0000FF):
  *   0:     Reset

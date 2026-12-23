@@ -60,8 +60,8 @@ struct SgAsicSnapshot {
 };
 
 /**
- * Alesis 64-Voice Sound Generation ASIC (SG ASIC)
- * Mapped on Alesis QS6.1 at 0x00FFA0..0x00FFA8.
+ * 64-Voice Sound Generation ASIC (SG ASIC)
+ * Mapped on QS6.1 at 0x00FFA0..0x00FFA8.
  */
 class AlesisSgAsic {
 public:
