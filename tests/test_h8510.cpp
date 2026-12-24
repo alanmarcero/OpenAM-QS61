@@ -393,6 +393,23 @@ void testSgAndFxNoRomRegressions() {
         EXPECT_TRUE(sg.voices[0].isAux);
     }
 
+    // A3b: a step in the FX wet scale ramps over about 4 ms instead of in one sample
+    {
+        qs61::AlesisFxAsic fx;
+        fx.fxWetScale = 0.0f;
+        fx.clearAudioState();
+        float l = 0.0f, r = 0.0f, wl = 0.0f, wr = 0.0f;
+        fx.processSampleSplit(0.5f, 0.5f, {}, l, r, wl, wr);
+        const float before = l;
+        fx.fxWetScale = 1.5f;
+        fx.processSampleSplit(0.5f, 0.5f, {}, l, r, wl, wr);
+        const float firstStep = std::fabs(l - before);
+        for (int i = 0; i < 2400; ++i) fx.processSampleSplit(0.5f, 0.5f, {}, l, r, wl, wr);
+        const float fullStep = std::fabs(l - before);
+        std::printf("[FxWetRamp] first sample step=%.5f of full step %.5f\n", firstStep, fullStep);
+        EXPECT_TRUE(fullStep > 0.1f && firstStep < 0.01f * fullStep);
+    }
+
     // A7: Pan 0..6 combined power with firmware 0x0043C8 within +/-0.15 dB
     {
         constexpr double kFwPan[7] = { 255, 247, 222, 181, 222, 247, 255 };

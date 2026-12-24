@@ -67,6 +67,8 @@ private:
     std::array<float, 2> dac_{};
     std::array<float, 2> dacPeak_{};
     mutable bool fxClipLatched_ = false;
+    float fxWetSmoothed_ = 0.0f;
+    bool fxWetPrimed_ = false;
 };
 
 } // namespace qs61

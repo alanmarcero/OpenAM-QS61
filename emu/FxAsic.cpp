@@ -12,6 +12,7 @@ constexpr uint32_t kPortCount = 8u; // Addresses 0..7: main L/R, aux L/R, sends 
 constexpr uint32_t kOverdriveBiasAddr = 0x7Fu;
 constexpr float kDataScale = 8388608.0f; // 24-bit data path
 constexpr float kPeakDecay = 0.9992f;
+constexpr float kWetRampCoeff = 0.0052f; // One-pole, 4 ms at 48 kHz, as the aux master gain uses
 constexpr float kTurnsPerPhase = 1.0f / 4294967296.0f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
@@ -55,6 +56,7 @@ void AlesisFxAsic::clearAudioState() {
     dacPeak_.fill(0.0f);
     busLevels.fill(0.0f);
     fxClipLatched_ = false;
+    fxWetPrimed_ = false;
 }
 
 uint8_t AlesisFxAsic::read8(int off) const {
@@ -236,8 +238,11 @@ void AlesisFxAsic::processSampleSplit(
     dacPeak_[0] = std::max(dacPeak_[0] * kPeakDecay, std::fabs(dac_[0]));
     dacPeak_[1] = std::max(dacPeak_[1] * kPeakDecay, std::fabs(dac_[1]));
 
-    wetOutL = (dac_[0] - ports[0]) * fxWetScale;
-    wetOutR = (dac_[1] - ports[1]) * fxWetScale;
+    // After a clear, start at the set value. Ramp later changes.
+    fxWetSmoothed_ = fxWetPrimed_ ? fxWetSmoothed_ + kWetRampCoeff * (fxWetScale - fxWetSmoothed_) : fxWetScale;
+    fxWetPrimed_ = true;
+    wetOutL = (dac_[0] - ports[0]) * fxWetSmoothed_;
+    wetOutR = (dac_[1] - ports[1]) * fxWetSmoothed_;
     outL = ports[0] + wetOutL;
     outR = ports[1] + wetOutR;
 }
