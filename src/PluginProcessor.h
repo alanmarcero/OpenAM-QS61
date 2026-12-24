@@ -125,8 +125,9 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    // 432.2 s amp release (99 at note 0, time tracking on) + 92 s Post-FX delay ring to -60 dB.
-    double getTailLengthSeconds() const override { return 524.0; }
+    // The longest release, with the FX ASIC and the Post-FX rack at their maximums, falls below -60 dBFS
+    // 2710.2 s after note-off; +10%.
+    double getTailLengthSeconds() const override { return 2982.0; }
 
     int getNumPrograms() override { return 128; }
     int getCurrentProgram() override { return currentProgram_.load(std::memory_order_relaxed); }
