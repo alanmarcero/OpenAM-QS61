@@ -112,6 +112,7 @@ AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
     const int initW = (sw >= 960) ? sw : computeFittedWidth(this, qs61ui::Qs61Panel::kLogicalW, totalH, qs61ui::Qs61Panel::kLogicalW);
     applyAspectAndSize(initW);
 
+    timerCallback(); // Fill the toolbar before the first timer tick.
     startTimerHz(20);
 }
 
