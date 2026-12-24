@@ -248,8 +248,6 @@ std::vector<juce::File> buildRomSearchDirs() {
     dirs.push_back(juce::File::getCurrentWorkingDirectory().getChildFile("roms"));
     dirs.push_back(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                        .getChildFile("OpenAM-QS61").getChildFile("roms"));
-    dirs.push_back(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                       .getChildFile("AlesisQS61").getChildFile("roms"));
     dirs.push_back(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads"));
     return dirs;
 }
