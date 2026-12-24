@@ -125,7 +125,8 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 3.0; }
+    // 432.2 s amp release (99 at note 0, time tracking on) + 92 s Post-FX delay ring to -60 dB.
+    double getTailLengthSeconds() const override { return 524.0; }
 
     int getNumPrograms() override { return 128; }
     int getCurrentProgram() override { return currentProgram_.load(std::memory_order_relaxed); }
