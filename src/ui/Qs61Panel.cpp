@@ -796,12 +796,11 @@ void Qs61Panel::paintKeyboard(juce::Graphics& g) {
         g.setColour(juce::Colour(0xFF1A1D22));
         g.drawRoundedRectangle(kr, 2.2f, 0.7f);
 
-        // Clean octave markers C2..C7
+        // Clean octave markers C1..C6
         if ((k.midiNote % 12) == 0) {
-            const int oct = (k.midiNote / 12) - 1;
             g.setColour(down ? juce::Colour(0xFF16320B) : juce::Colour(0xFF686C74));
             g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
-            g.drawText("C" + juce::String(oct), kr.withTrimmedTop(kr.getHeight() - 25.0f).withTrimmedBottom(10.0f),
+            g.drawText(octaveLabel(k.midiNote), kr.withTrimmedTop(kr.getHeight() - 25.0f).withTrimmedBottom(10.0f),
                        juce::Justification::centred, false);
         }
     }
