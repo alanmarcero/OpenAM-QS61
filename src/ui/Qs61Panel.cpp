@@ -1277,7 +1277,7 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
         const auto id = hwButtons_[static_cast<size_t>(b)].id;
         // A mouse cannot hold TRANSPOSE and press a key, so a click holds it until the next key or click.
         if (id == qs61::ButtonId::TRANSPOSE) {
-            transposeLatched_ = !transposeLatched_;
+            transposeLatched_ = !(transposeLatched_ && snap_.buttonsDown[static_cast<size_t>(id)]);
             proc_.uiSetButton(id, transposeLatched_);
             return;
         }
