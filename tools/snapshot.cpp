@@ -494,6 +494,13 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
         }
     }
 
+#if JUCE_MAC
+    const auto settingsFile = proc.lastSessionForTesting().standaloneSettingsFile();
+    std::printf("    (crash recovery reads %s)\n", settingsFile.getFullPathName().toRawUTF8());
+    check(settingsFile == juce::File("~/Library/Application Support/OpenAM-QS61.settings"),
+          "LastSessionState checks the settings file that the Standalone app writes");
+#endif
+
     std::printf("QS61 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
 }
