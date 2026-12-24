@@ -715,6 +715,7 @@ int main() {
             const uint8_t cc93[3] = { 0xB0u, 93u, 100u };
             qs.sendMidi(cc93, sizeof(cc93)); qs.runMs(60.0);
             qs.fxAsic.fxWetScale = 0.0f;
+            qs.fxAsic.clearAudioState(); // Start the wet ramp at 0 instead of ramping down from 1
             qs.noteOnMidi(60, 115, 0); qs.noteOnMidi(64, 115, 0); qs.noteOnMidi(67, 115, 0);
             qs.renderAudioMulti48k(mL.data(), mR.data(), dL.data(), dR.data(), wL.data(), wR.data(), 14400);
             const double hpL = windowRms(dL, 0, 14400);
