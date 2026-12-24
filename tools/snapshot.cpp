@@ -207,6 +207,8 @@ void collectTexts(juce::Component& root, juce::StringArray& out) {
         out.add(l->getText());
     if (auto* b = dynamic_cast<juce::Button*>(&root))
         out.add(b->getButtonText());
+    if (auto* t = dynamic_cast<juce::TextEditor*>(&root))
+        out.add(t->getText());
     if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(&root)) {
         for (int i = 0; i < tabs->getNumTabs(); ++i)
             collectTexts(*tabs->getTabContentComponent(i), out);
@@ -508,6 +510,13 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
                 check(!settingsTexts.contains(unread), unread);
             for (const char* noCallback : {"Save CC Profile", "Load CC Profile", "Load Scala (.scl)...", "Reset to 12-TET"})
                 check(!settingsTexts.contains(noCallback), noCallback);
+            juce::String guide;
+            for (const auto& t : settingsTexts)
+                if (t.startsWith("QUICK-START")) guide = t;
+            for (const char* ext : {".syx", ".qs61patch", ".sf2", ".zip", ".bin", ".rom", ".img", ".srom", ".mid", ".fxp"})
+                check(guide.contains(ext) == ed->isInterestedInFileDrag(juce::StringArray{juce::String("patch") + ext}),
+                      (juce::String("Guide lists ") + ext + " only if the editor accepts it").toRawUTF8());
+            check(!guide.contains("MID toolbar"), "Guide names only the WAV drag button");
             juce::Image img2(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);
             { juce::Graphics g(img2); ed->paintEntireComponent(g, false); }
             ed->setSettingsOverlayVisible(false);
