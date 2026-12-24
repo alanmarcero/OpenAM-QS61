@@ -1251,8 +1251,6 @@ void AlesisQs61Processor::autoDiscoverRoms() {
     }
 
     const juce::StringArray exactNames = {
-        "Alesis_QS6.1_v1.01_1C56.bin",
-        "Alesis_QS6.1_v1.01_1C56.zip",
         "qs61.bin",
         "qs61.rom"
     };
