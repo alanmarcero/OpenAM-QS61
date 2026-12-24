@@ -235,8 +235,11 @@ void Qs61Panel::endGesture() {
     }
 }
 
-void Qs61Panel::showParamContextMenu(const char* paramId, const juce::String& /*label*/, float /*defaultVal*/) {
-    proc_.midiCc().showMenu(juce::String(paramId), *this);
+void Qs61Panel::showParamContextMenu(const char* paramId, const juce::String& /*label*/, float /*defaultVal*/,
+                                     juce::Rectangle<float> logicalRect) {
+    const auto toLocal = juce::AffineTransform::scale(static_cast<float>(getWidth()) / static_cast<float>(kLogicalW),
+                                                      static_cast<float>(getHeight()) / std::max(1.0f, static_cast<float>(currentLogicalH())));
+    proc_.midiCc().showMenu(juce::String(paramId), *this, localAreaToGlobal(logicalRect.transformedBy(toLocal).getSmallestIntegerContainer()));
 }
 
 void Qs61Panel::setInspectorVisible(bool visible) {
@@ -1221,7 +1224,7 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
 
     if (const int f = hitTestFader(p); f >= 0) {
         if (contextClick) {
-            showParamContextMenu(kFaderParamIds[f], kFaderLabels[f], kFaderDefaults[f]);
+            showParamContextMenu(kFaderParamIds[f], kFaderLabels[f], kFaderDefaults[f], faders_[static_cast<size_t>(f)].channelRect);
             return;
         }
         dragMode_ = DragMode::Fader;
@@ -1237,7 +1240,7 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
 
     if (inspectorVisible_ && inspectorFxMixRect_.expanded(2.0f, 4.0f).contains(p)) {
         if (contextClick) {
-            showParamContextMenu("fx_mix", "FX Wet Mix", 1.0f);
+            showParamContextMenu("fx_mix", "FX Wet Mix", 1.0f, inspectorFxMixRect_);
             return;
         }
         dragMode_ = DragMode::FxMixBar;
@@ -1258,7 +1261,7 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
 
     if (sustainRect_.contains(p)) {
         if (contextClick) {
-            showParamContextMenu("sustain", "Sustain Pedal", 0.0f);
+            showParamContextMenu("sustain", "Sustain Pedal", 0.0f, sustainRect_);
             return;
         }
         beginGestureFor("sustain");
@@ -1287,7 +1290,7 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
 
     if (pitchWheelRect_.contains(p)) {
         if (contextClick) {
-            showParamContextMenu("pitch_wheel", "Pitch Wheel", 0.5f);
+            showParamContextMenu("pitch_wheel", "Pitch Wheel", 0.5f, pitchWheelRect_);
             return;
         }
         dragMode_ = DragMode::PitchWheel;
@@ -1298,7 +1301,7 @@ void Qs61Panel::mouseDown(const juce::MouseEvent& e) {
 
     if (modWheelRect_.contains(p)) {
         if (contextClick) {
-            showParamContextMenu("mod_wheel", "Mod Wheel", 0.0f);
+            showParamContextMenu("mod_wheel", "Mod Wheel", 0.0f, modWheelRect_);
             return;
         }
         dragMode_ = DragMode::ModWheel;
