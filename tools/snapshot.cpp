@@ -562,6 +562,40 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             std::printf("    (volume menu x=%d, fader x=%d)\n", menuX, faderX);
             check(std::abs(menuX - faderX) <= 2, "Volume fader menu opens at the fader, not at the panel edge");
             juce::PopupMenu::dismissAllActiveMenus();
+
+            int toolbarCalls = 0;
+            suite::SuiteToolbar::Callbacks cb;
+            cb.onOpenBrowser = cb.onPrevPatch = cb.onNextPatch = cb.onUndo = cb.onRedo = cb.onCopyAb = cb.onPanic =
+                cb.onTogglePostFx = cb.onToggleKeyboard = cb.onOpenSettings = [&toolbarCalls] { ++toolbarCalls; };
+            cb.onSelectAb = cb.onLimiterModeChanged = [&toolbarCalls](int) { ++toolbarCalls; };
+            cb.onMasterLockToggled = [&toolbarCalls](bool) { ++toolbarCalls; };
+            cb.onMasterVolumeChanged = [&toolbarCalls](float) { ++toolbarCalls; };
+            suite::SuiteToolbar toolbar(cb);
+            toolbar.setBounds(0, 0, 1440, suite::SuiteToolbar::kBarHeight);
+            toolbar.setUndoState(true, true);
+            auto click = [](juce::Component& c, juce::ModifierKeys mods) {
+                const juce::Point<float> pos(float(c.getWidth()) * 0.9f, float(c.getHeight()) * 0.5f);
+                const auto t = juce::Time::getCurrentTime();
+                const juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), pos, mods,
+                                         juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &c, &c, t, pos, t, 1, false);
+                c.mouseDown(e);
+                c.mouseUp(e);
+                return e;
+            };
+            const juce::ModifierKeys rightClick(juce::ModifierKeys::rightButtonModifier);
+            const juce::ModifierKeys altClick(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+            for (auto* c : toolbar.getChildren()) {
+                if (dynamic_cast<juce::ComboBox*>(c) != nullptr)
+                    continue;
+                c->mouseDoubleClick(click(*c, rightClick));
+                c->mouseDoubleClick(click(*c, altClick));
+            }
+            std::printf("    (toolbar calls from right-clicks and Alt-clicks: %d)\n", toolbarCalls);
+            check(toolbarCalls == 0, "Toolbar: a right-click or an Alt-click runs no button and keeps the master volume");
+            toolbarCalls = 0;
+            click(*findButtonByTitle(toolbar, "Copy A/B"), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+            check(toolbarCalls == 1, "Toolbar: a left click still runs a button");
         }
     }
 
