@@ -14,7 +14,7 @@ endif()
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" QS61_VERSION LIMIT_COUNT 1)
 string(STRIP "${QS61_VERSION}" QS61_VERSION)
 
-project(AlesisQS61 VERSION ${QS61_VERSION} LANGUAGES C CXX)
+project(OpenAMQS61 VERSION ${QS61_VERSION} LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -93,7 +93,7 @@ if(QS61_BUILD_PLUGIN)
         SOURCES presets/Alan_M_QS61_Bank_A.syx)
     set_target_properties(Qs61PresetData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-    juce_add_plugin(AlesisQS61
+    juce_add_plugin(OpenAMQS61
         PRODUCT_NAME "OpenAM-QS61"
         COMPANY_NAME "Alan Marcero"
         BUNDLE_ID "com.alanmarcero.openamqs61"
@@ -119,15 +119,15 @@ if(QS61_BUILD_PLUGIN)
         src/ui/Qs61LcdView.cpp
         src/ui/Qs61Panel.cpp)
 
-    target_sources(AlesisQS61 PRIVATE ${QS61_PLUGIN_SOURCES})
-    target_include_directories(AlesisQS61 PRIVATE src)
-    target_compile_definitions(AlesisQS61 PUBLIC
+    target_sources(OpenAMQS61 PRIVATE ${QS61_PLUGIN_SOURCES})
+    target_include_directories(OpenAMQS61 PRIVATE src)
+    target_compile_definitions(OpenAMQS61 PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_REPORT_APP_USAGE=0)
-    target_link_libraries(AlesisQS61
+    target_link_libraries(OpenAMQS61
         PRIVATE
             qs61_core
             Qs61PresetData
@@ -137,17 +137,17 @@ if(QS61_BUILD_PLUGIN)
         PUBLIC
             juce::juce_recommended_config_flags)
 
-    openam_configure_audio_drivers(AlesisQS61)
-    openam_attach_low_latency_standalone(AlesisQS61 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
-    openam_add_clap_target(AlesisQS61 "com.alanmarcero.openamqs61" instrument synthesizer polyphonic stereo)
-    openam_sign_macos_bundles(AlesisQS61)
+    openam_configure_audio_drivers(OpenAMQS61)
+    openam_attach_low_latency_standalone(OpenAMQS61 "${CMAKE_CURRENT_SOURCE_DIR}/src/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenAMQS61 "com.alanmarcero.openamqs61" instrument synthesizer polyphonic stereo)
+    openam_sign_macos_bundles(OpenAMQS61)
 
     option(QS61_SNAPSHOT "Build headless UI screenshot and VST3 validation tool" ON)
     if(QS61_SNAPSHOT)
-        juce_add_console_app(AlesisQS61Shot PRODUCT_NAME "AlesisQS61Shot")
-        target_sources(AlesisQS61Shot PRIVATE tools/snapshot.cpp ${QS61_PLUGIN_SOURCES})
-        target_include_directories(AlesisQS61Shot PRIVATE src)
-        target_compile_definitions(AlesisQS61Shot PRIVATE
+        juce_add_console_app(OpenAMQS61Shot PRODUCT_NAME "OpenAMQS61Shot")
+        target_sources(OpenAMQS61Shot PRIVATE tools/snapshot.cpp ${QS61_PLUGIN_SOURCES})
+        target_include_directories(OpenAMQS61Shot PRIVATE src)
+        target_compile_definitions(OpenAMQS61Shot PRIVATE
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
             JUCE_DISPLAY_SPLASH_SCREEN=0
@@ -156,7 +156,7 @@ if(QS61_BUILD_PLUGIN)
             JucePlugin_Build_Standalone=0
             JUCE_PLUGINHOST_VST3=1
             JUCE_MODAL_LOOPS_PERMITTED=1)
-        target_link_libraries(AlesisQS61Shot PRIVATE
+        target_link_libraries(OpenAMQS61Shot PRIVATE
             qs61_core
             Qs61PresetData
             juce::juce_audio_utils
@@ -164,11 +164,11 @@ if(QS61_BUILD_PLUGIN)
             juce::juce_gui_extra
             $<$<PLATFORM_ID:Linux>:atomic>
             juce::juce_recommended_config_flags)
-        add_test(NAME qs61_ui_suite_checks COMMAND AlesisQS61Shot --verify-ui)
+        add_test(NAME qs61_ui_suite_checks COMMAND OpenAMQS61Shot --verify-ui)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
-            add_test(NAME qs61_stuck_notes COMMAND AlesisQS61Shot --verify-stuck-notes
+            add_test(NAME qs61_stuck_notes COMMAND OpenAMQS61Shot --verify-stuck-notes
                 "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
-            add_test(NAME qs61_panel_buttons COMMAND AlesisQS61Shot --verify-buttons
+            add_test(NAME qs61_panel_buttons COMMAND OpenAMQS61Shot --verify-buttons
                 "${CMAKE_CURRENT_SOURCE_DIR}/roms/Alesis_QS6.1_v1.01_1C56.bin")
         endif()
     endif()

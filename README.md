@@ -104,7 +104,7 @@ On Windows with LLVM `clang-cl`, Ninja, and `xwin`:
 .\build.ps1
 ```
 
-Outputs are written under `build/AlesisQS61_artefacts/Release/` (`VST3/OpenAM-QS61.vst3`, `CLAP/OpenAM-QS61.clap`, `AU/OpenAM-QS61.component` on macOS, `LV2/OpenAM-QS61.lv2` on Linux, and `Standalone/OpenAM-QS61`).
+Outputs are written under `build/OpenAMQS61_artefacts/Release/` (`VST3/OpenAM-QS61.vst3`, `CLAP/OpenAM-QS61.clap`, `AU/OpenAM-QS61.component` on macOS, `LV2/OpenAM-QS61.lv2` on Linux, and `Standalone/OpenAM-QS61`).
 
 ### Running tests
 
@@ -116,10 +116,10 @@ Outputs are written under `build/AlesisQS61_artefacts/Release/` (`VST3/OpenAM-QS
 ./build/test_qs61_hw
 
 # Clicks every button on the drawn panel and reads the result from the LCD
-./build/AlesisQS61Shot_artefacts/Release/AlesisQS61Shot --verify-buttons roms/qs61.bin
+./build/OpenAMQS61Shot_artefacts/Release/OpenAMQS61Shot --verify-buttons roms/qs61.bin
 
 # VST3 host scan, 44.1 kHz resampling, state recall, and native editor validation
-./build/AlesisQS61Shot_artefacts/Release/AlesisQS61Shot --validate-vst3 ./build/AlesisQS61_artefacts/Release/VST3/OpenAM-QS61.vst3
+./build/OpenAMQS61Shot_artefacts/Release/OpenAMQS61Shot --validate-vst3 ./build/OpenAMQS61_artefacts/Release/VST3/OpenAM-QS61.vst3
 ```
 
 ## License
