@@ -933,8 +933,17 @@ int main(int argc, char** argv) {
         pumpBlocks(12);
     };
 
+    // Run the editor and panel timers, which refresh the toolbar and the panel.
+    auto runEditorTimer = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil(100); };
+
     std::printf("Booted ROM %04X | LCD: '%s' / '%s'\n",
                 snap0.hw.romChecksum, snap0.hw.lcd.lines[0].c_str(), snap0.hw.lcd.lines[1].c_str());
+
+    // The Alan M bank boots in USER, so select PRESET1 000, the bank the README captions name.
+    juce::MidiBuffer preset1;
+    preset1.addEvent(juce::MidiMessage::controllerEvent(1, 0, 1), 0);
+    preset1.addEvent(juce::MidiMessage::programChange(1, 0), 1);
+    pumpBlocks(26, &preset1);
 
     // 1. Hero Front Panel & 2. Emulator Overview (Inspector Open) on TrueStereo (000) with rich 6-note chord
     proc.uiAuditionChord();
@@ -944,13 +953,13 @@ int main(int argc, char** argv) {
     const int chromeH = AlesisQs61Editor::kToolbarH + AlesisQs61Editor::kHoverH;
     ed->setInspectorVisible(false);
     ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
-    ed->panel().refreshSnapshot();
+    runEditorTimer();
     const bool ok1 = saveComponentPng(*ed, "docs/screenshots/front-panel-hero.png");
     const bool okPrev = saveComponentPng(*ed, "docs/screenshots/preview.png");
 
     ed->setInspectorVisible(true);
     ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kExpandedH + chromeH);
-    ed->panel().refreshSnapshot();
+    runEditorTimer();
     const bool ok2 = saveComponentPng(*ed, "docs/screenshots/emulator-overview.png");
 
     // 3. Controllers Live: Select Program 121 ("Straight 8") which maps all 4 real-time Controllers A-D
@@ -968,7 +977,7 @@ int main(int argc, char** argv) {
 
     ed->setInspectorVisible(false);
     ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
-    ed->panel().refreshSnapshot();
+    runEditorTimer();
     const auto snapCtrl = proc.getUiSnapshot(false);
     std::printf("Controllers Shot: '%s' | 7seg=%s | bars=[%d,%d,%d,%d]\n",
                 snapCtrl.hw.lcd.lines[0].c_str(), snapCtrl.hw.glass.sevenSegText.c_str(),
@@ -976,7 +985,7 @@ int main(int argc, char** argv) {
                 snapCtrl.hw.glass.controllerBars[2], snapCtrl.hw.glass.controllerBars[3]);
     const bool ok3 = saveComponentPng(*ed, "docs/screenshots/controllers-live.png");
 
-    // 4. Edit Mode: Back to 000 TrueStereo -> EDIT SELECT -> SND1:VOICE -> Page x3 -> Snd:GrndPianoR
+    // 4. Edit Mode: Back to 000 TrueStereo -> EDIT SELECT -> SND1:VOICE -> Page x3 -> Snd:GrndPianoL
     pressBtn(qs61::ButtonId::GRP_00);
     pressBtn(qs61::ButtonId::NUM_0);
     pressBtn(qs61::ButtonId::EDIT);
@@ -987,7 +996,7 @@ int main(int argc, char** argv) {
 
     ed->setInspectorVisible(false);
     ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
-    ed->panel().refreshSnapshot();
+    runEditorTimer();
     const auto snapEdit = proc.getUiSnapshot(false);
     std::printf("Edit Shot: '%s' / '%s' | EDIT LED=%d\n",
                 snapEdit.hw.lcd.lines[0].c_str(), snapEdit.hw.lcd.lines[1].c_str(),
