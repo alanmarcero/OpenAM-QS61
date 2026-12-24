@@ -443,10 +443,16 @@ private:
     {
         using Control::Control;
         static bool isMenuClick(const juce::MouseEvent &e) { return e.mods.isPopupMenu() || e.mods.isAltDown(); }
-        void mouseDown(const juce::MouseEvent &e) override { if (!isMenuClick(e)) Control::mouseDown(e); }
-        void mouseDrag(const juce::MouseEvent &e) override { if (!isMenuClick(e)) Control::mouseDrag(e); }
-        void mouseUp(const juce::MouseEvent &e) override { if (!isMenuClick(e)) Control::mouseUp(e); }
+        // Decide at mouseDown so a mid-drag modifier change cannot leave the control pressed.
+        void mouseDown(const juce::MouseEvent &e) override
+        {
+            menuGesture_ = isMenuClick(e);
+            if (!menuGesture_) Control::mouseDown(e);
+        }
+        void mouseDrag(const juce::MouseEvent &e) override { if (!menuGesture_) Control::mouseDrag(e); }
+        void mouseUp(const juce::MouseEvent &e) override { if (!menuGesture_) Control::mouseUp(e); }
         void mouseDoubleClick(const juce::MouseEvent &e) override { if (!isMenuClick(e)) Control::mouseDoubleClick(e); }
+        bool menuGesture_ = false;
     };
 
     NoMenuClick<juce::TextButton> prevBtn_{"<"}, patchBtn_{"Init  v"}, nextBtn_{">"};
