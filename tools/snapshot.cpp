@@ -487,6 +487,8 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             for (const char* unread : {"HW Safety Buffer:", "CPU Multicore (N/A: single-core H8/510)",
                                        "OpenGL UI Acceleration (restart editor)", "Assignable Macros (1-8):"})
                 check(!settingsTexts.contains(unread), unread);
+            for (const char* noCallback : {"Save CC Profile", "Load CC Profile", "Load Scala (.scl)...", "Reset to 12-TET"})
+                check(!settingsTexts.contains(noCallback), noCallback);
             juce::Image img2(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);
             { juce::Graphics g(img2); ed->paintEntireComponent(g, false); }
             ed->setSettingsOverlayVisible(false);

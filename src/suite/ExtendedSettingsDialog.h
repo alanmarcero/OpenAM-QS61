@@ -303,37 +303,41 @@ private:
         page->addAndMakeVisible(mpeOn);
         y += 28;
 
-        auto *saveProf = new juce::TextButton("Save CC Profile");
-        saveProf->setBounds(12, y, 120, 24);
-        saveProf->onClick = [this]() {
-            if (!cb_.onSaveCcProfile)
-                return;
-            fileChooser_ = std::make_unique<juce::FileChooser>("Save CC Controller Profile",
-                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser &fc) {
-                    const auto f = fc.getResult();
-                    if (f != juce::File() && cb_.onSaveCcProfile)
-                        cb_.onSaveCcProfile(f);
-                });
-        };
-        page->addAndMakeVisible(saveProf);
+        if (cb_.onSaveCcProfile) {
+            auto *saveProf = new juce::TextButton("Save CC Profile");
+            saveProf->setBounds(12, y, 120, 24);
+            saveProf->onClick = [this]() {
+                if (!cb_.onSaveCcProfile)
+                    return;
+                fileChooser_ = std::make_unique<juce::FileChooser>("Save CC Controller Profile",
+                    juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
+                fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                    [this](const juce::FileChooser &fc) {
+                        const auto f = fc.getResult();
+                        if (f != juce::File() && cb_.onSaveCcProfile)
+                            cb_.onSaveCcProfile(f);
+                    });
+            };
+            page->addAndMakeVisible(saveProf);
+        }
 
-        auto *loadProf = new juce::TextButton("Load CC Profile");
-        loadProf->setBounds(140, y, 120, 24);
-        loadProf->onClick = [this]() {
-            if (!cb_.onLoadCcProfile)
-                return;
-            fileChooser_ = std::make_unique<juce::FileChooser>("Load CC Controller Profile",
-                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
-            fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser &fc) {
-                    const auto f = fc.getResult();
-                    if (f.existsAsFile() && cb_.onLoadCcProfile)
-                        cb_.onLoadCcProfile(f);
-                });
-        };
-        page->addAndMakeVisible(loadProf);
+        if (cb_.onLoadCcProfile) {
+            auto *loadProf = new juce::TextButton("Load CC Profile");
+            loadProf->setBounds(140, y, 120, 24);
+            loadProf->onClick = [this]() {
+                if (!cb_.onLoadCcProfile)
+                    return;
+                fileChooser_ = std::make_unique<juce::FileChooser>("Load CC Controller Profile",
+                    juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.oamcc");
+                fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                    [this](const juce::FileChooser &fc) {
+                        const auto f = fc.getResult();
+                        if (f.existsAsFile() && cb_.onLoadCcProfile)
+                            cb_.onLoadCcProfile(f);
+                    });
+            };
+            page->addAndMakeVisible(loadProf);
+        }
 
         // Right column: Active CC summary
         const int rx = 360;
@@ -417,6 +421,8 @@ private:
         page->addAndMakeVisible(mtsLbl);
 
         auto addTuneBtn = [&](int by, const juce::String &txt, const juce::String &ext, std::function<void(const juce::File &)> fn) {
+            if (!fn)
+                return;
             auto *b = new juce::TextButton(txt);
             b->setBounds(rx, by, 180, 24);
             b->onClick = [this, ext, cbFn = std::move(fn)]() {
@@ -436,10 +442,12 @@ private:
         addTuneBtn(86, "Load Keyboard Map (.kbm)...", "*.kbm", cb_.onLoadKbm);
         addTuneBtn(116, "Load AnaMark (.tun)...", "*.tun", cb_.onLoadTun);
 
-        auto *rstBtn = new juce::TextButton("Reset to 12-TET");
-        rstBtn->setBounds(rx, 150, 180, 24);
-        rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
-        page->addAndMakeVisible(rstBtn);
+        if (cb_.onResetTuning) {
+            auto *rstBtn = new juce::TextButton("Reset to 12-TET");
+            rstBtn->setBounds(rx, 150, 180, 24);
+            rstBtn->onClick = [this]() { if (cb_.onResetTuning) cb_.onResetTuning(); };
+            page->addAndMakeVisible(rstBtn);
+        }
 
         return page;
     }
