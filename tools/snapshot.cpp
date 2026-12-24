@@ -572,11 +572,14 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
           "LastSessionState checks the settings file that the Standalone app writes");
 #endif
 
-    // The longest release through the Post-FX delay and reverb at their maximums falls below -60 dBFS within the tail.
+    // The longest release and the FX ASIC ring, through the Post-FX delay and reverb at their maximums, fall below
+    // -60 dBFS within the tail.
     {
-        // Release 99 at note 0 with time tracking on, from the v1.01 ROM: dB under the held level at each time (s).
-        static constexpr double kT[6] = {0.0, 340.0, 400.0, 420.0, 430.0, 432.2};
-        static constexpr double kDb[6] = {0.0, -20.0, -29.0, -35.0, -46.0, -52.0};
+        // Release 99 at note 0 with time tracking on, from the v1.01 ROM with its FX at the maximum (configuration 2,
+        // 1199 ms delay, feedback 99, reverb decay 99): peak dB under the note-off level at each time (s).
+        // After 450 s the delay loop loses 0.033 dB on each pass.
+        static constexpr double kT[7] = {0.0, 100.0, 200.0, 300.0, 400.0, 450.0, 3000.0};
+        static constexpr double kDb[7] = {0.0, -5.2, -12.1, -15.2, -22.0, -26.4, -97.3};
         const double tail = proc.getTailLengthSeconds();
         const double sr = 48000.0;
         suite::PostFxRack fx;
@@ -604,7 +607,7 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
                 const int s = start + i;
                 const double t = double(s - noteOff) / sr;
                 double env = t < 0.0 ? 1.0 : 0.0;
-                if (t >= 0.0 && t < kT[5]) {
+                if (t >= 0.0 && t < kT[6]) {
                     while (t >= kT[seg + 1])
                         ++seg;
                     env = std::pow(10.0, (kDb[seg] + (kDb[seg + 1] - kDb[seg]) * (t - kT[seg]) / (kT[seg + 1] - kT[seg])) / 20.0);
@@ -620,7 +623,7 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
         }
         const double ring = (lastLoud - noteOff) / sr;
         std::printf("    (tail: output falls below -60 dBFS %.1f s after note-off; tail %.0f s)\n", ring, tail);
-        check(ring < tail, "The longest release through the Post-FX delay and reverb ends within the tail");
+        check(ring < tail, "The longest release and FX ASIC ring through the Post-FX delay and reverb end within the tail");
     }
 
     std::printf("QS61 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
