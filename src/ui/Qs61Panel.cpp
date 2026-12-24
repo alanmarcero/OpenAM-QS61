@@ -1530,7 +1530,11 @@ void Qs61Panel::mouseMove(const juce::MouseEvent& e) {
                         "Click to load 16 MB Sound ROM or .sf2 SoundFont; right-click to unload SoundFont");
             return;
         }
-        onHoverInfo(btn.label, "", -1, false, false, "Utility control");
+        const char* help = btn.id == "load_rom" ? "Click to load the QS6.1 firmware ROM (.bin, .rom, .img or .zip)"
+                         : btn.id == "chord"    ? "Click to play a C major 7 chord on the current program"
+                         : btn.id == "reset"    ? "Click to reboot the unit; programs and settings in memory are kept"
+                                                : "Click to show or hide the Silicon Hardware Inspector";
+        onHoverInfo(btn.label, "", -1, false, false, help);
         return;
     }
     if (hb >= 0) {

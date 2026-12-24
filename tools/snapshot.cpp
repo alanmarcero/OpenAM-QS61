@@ -597,6 +597,20 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             toolbarCalls = 0;
             click(*findButtonByTitle(toolbar, "Copy A/B"), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
             check(toolbarCalls == 1, "Toolbar: a left click still runs a button");
+
+            juce::StringArray utilHelp;
+            const auto hoverInfo = panel.onHoverInfo;
+            panel.onHoverInfo = [&utilHelp](const juce::String&, const juce::String&, int, bool, bool, const juce::String& help) { utilHelp.add(help); };
+            for (const float x : { 610.0f, 798.0f, 873.0f, 958.0f }) { // LOAD ROM, CHORD, RESET, INSPECTOR
+                const juce::Point<float> pos(x * sx, 22.0f * sy);
+                panel.mouseMove(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pos, juce::ModifierKeys(),
+                                                 juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                 &panel, &panel, now, pos, now, 0, false));
+            }
+            panel.onHoverInfo = hoverInfo;
+            std::printf("    (utility hover help: %s)\n", utilHelp.joinIntoString(" | ").toRawUTF8());
+            check(utilHelp.size() == 4 && !utilHelp.contains("Utility control") && utilHelp[2].contains("reboot"),
+                  "Panel: LOAD ROM, CHORD, RESET and INSPECTOR say what they do");
         }
     }
 
