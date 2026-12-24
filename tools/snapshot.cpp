@@ -191,6 +191,20 @@ int renderShowcaseScreenshots(AlesisQs61Processor& proc) {
     return (ok1 && okPrev && ok2 && ok3 && ok4) ? 0 : 1;
 }
 
+// Collects label and button text, including tab pages that are not on screen.
+void collectTexts(juce::Component& root, juce::StringArray& out) {
+    if (auto* l = dynamic_cast<juce::Label*>(&root))
+        out.add(l->getText());
+    if (auto* b = dynamic_cast<juce::Button*>(&root))
+        out.add(b->getButtonText());
+    if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(&root)) {
+        for (int i = 0; i < tabs->getNumTabs(); ++i)
+            collectTexts(*tabs->getTabContentComponent(i), out);
+    }
+    for (auto* child : root.getChildren())
+        collectTexts(*child, out);
+}
+
 int runUiSuiteVerification(AlesisQs61Processor& proc) {
     int fails = 0;
     auto check = [&](bool cond, const char* msg) {
@@ -467,6 +481,12 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             { juce::Graphics g(img1); ed->paintEntireComponent(g, false); }
             ed->setBrowserOverlayVisible(false);
             ed->setSettingsOverlayVisible(true);
+            juce::StringArray settingsTexts;
+            collectTexts(*ed, settingsTexts);
+            check(settingsTexts.contains("Turbo MIDI (vs Authentic 31.25 kbps UART)"), "Settings dialog shows the wired Turbo MIDI toggle");
+            for (const char* unread : {"HW Safety Buffer:", "CPU Multicore (N/A: single-core H8/510)",
+                                       "OpenGL UI Acceleration (restart editor)", "Assignable Macros (1-8):"})
+                check(!settingsTexts.contains(unread), unread);
             juce::Image img2(juce::Image::ARGB, ed->getWidth(), ed->getHeight(), true);
             { juce::Graphics g(img2); ed->paintEntireComponent(g, false); }
             ed->setSettingsOverlayVisible(false);
