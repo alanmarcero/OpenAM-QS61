@@ -489,6 +489,10 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
         std::unique_ptr<AlesisQs61Editor> ed(static_cast<AlesisQs61Editor*>(proc2.createEditor()));
         check(ed != nullptr, "Editor instantiates cleanly");
         if (ed) {
+            const auto patchText = findButtonByTitle(*ed, "Patch Browser")->getButtonText();
+            std::printf("    (toolbar title before the first tick: %s)\n", patchText.toRawUTF8());
+            check(patchText.contains(proc2.getProgramName(proc2.getCurrentProgram())),
+                  "Toolbar shows the current program when the editor opens");
             check(!ed->getWantsKeyboardFocus() && !ed->panel().getWantsKeyboardFocus(),
                   "Phase 1: QWERTY capture defaults OFF in plugin editor");
             ed->setKeyboardVisible(false);
