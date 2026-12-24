@@ -533,6 +533,15 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             check(limBtn->findColour(juce::TextButton::buttonColourId) == darkColour, "LIM button goes dark when a click turns the limiter off");
             limBtn->onClick();
             check(limBtn->findColour(juce::TextButton::buttonColourId) != darkColour, "LIM button lights when a click turns the limiter on");
+
+            // Same font, indents and 0.7 minimum squash as LookAndFeel_V2::drawButtonText; Verdana is the Windows default.
+            auto* abCopy = findButtonByTitle(*ed, "Copy A/B");
+            const float fontH = std::min(16.0f, float(abCopy->getHeight()) * 0.6f);
+            const int indent = std::min(juce::roundToInt(fontH * 0.6f), 2 + std::min(abCopy->getWidth(), abCopy->getHeight()) / 4);
+            const float need = juce::GlyphArrangement::getStringWidth(juce::Font(juce::FontOptions("Verdana", fontH, juce::Font::plain)), "A>B") * 0.7f;
+            const int room = abCopy->getWidth() - 2 * indent;
+            std::printf("    (A>B label needs %.1f px, its button has %d px)\n", double(need), room);
+            check(need <= float(room), "Toolbar: the A>B label fits its button in the Windows default font");
         }
     }
 
