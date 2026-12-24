@@ -71,9 +71,9 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/Standalone/OpenAM-QS61.exe" dist/
-          Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/VST3/OpenAM-QS61.vst3" dist/
-          if (Test-Path "build/AlesisQS61_artefacts/Release/CLAP/OpenAM-QS61.clap") { Copy-Item -Recurse "build/AlesisQS61_artefacts/Release/CLAP/OpenAM-QS61.clap" dist/ }
+          Copy-Item -Recurse "build/OpenAMQS61_artefacts/Release/Standalone/OpenAM-QS61.exe" dist/
+          Copy-Item -Recurse "build/OpenAMQS61_artefacts/Release/VST3/OpenAM-QS61.vst3" dist/
+          if (Test-Path "build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap") { Copy-Item -Recurse "build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap" dist/ }
           Compress-Archive -Path dist/* -DestinationPath "OpenAM-QS61-${{ matrix.name }}.zip"
 
       - name: Package macOS / Linux artifacts
@@ -81,14 +81,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp -R build/AlesisQS61_artefacts/Release/Standalone/* dist/ || cp -R build/AlesisQS61_artefacts/Standalone/* dist/
-          cp -R build/AlesisQS61_artefacts/Release/VST3/* dist/ || cp -R build/AlesisQS61_artefacts/VST3/* dist/
-          if [ -d build/AlesisQS61_artefacts/Release/AU ]; then cp -R build/AlesisQS61_artefacts/Release/AU/* dist/; fi
-          if [ -d build/AlesisQS61_artefacts/AU ]; then cp -R build/AlesisQS61_artefacts/AU/* dist/; fi
-          if [ -d build/AlesisQS61_artefacts/Release/LV2 ]; then cp -R build/AlesisQS61_artefacts/Release/LV2/* dist/; fi
-          if [ -d build/AlesisQS61_artefacts/LV2 ]; then cp -R build/AlesisQS61_artefacts/LV2/* dist/; fi
-          if [ -e build/AlesisQS61_artefacts/Release/CLAP/OpenAM-QS61.clap ]; then cp -R build/AlesisQS61_artefacts/Release/CLAP/OpenAM-QS61.clap dist/; fi
-          if [ -e build/AlesisQS61_artefacts/CLAP/OpenAM-QS61.clap ]; then cp -R build/AlesisQS61_artefacts/CLAP/OpenAM-QS61.clap dist/; fi
+          cp -R build/OpenAMQS61_artefacts/Release/Standalone/* dist/ || cp -R build/OpenAMQS61_artefacts/Standalone/* dist/
+          cp -R build/OpenAMQS61_artefacts/Release/VST3/* dist/ || cp -R build/OpenAMQS61_artefacts/VST3/* dist/
+          if [ -d build/OpenAMQS61_artefacts/Release/AU ]; then cp -R build/OpenAMQS61_artefacts/Release/AU/* dist/; fi
+          if [ -d build/OpenAMQS61_artefacts/AU ]; then cp -R build/OpenAMQS61_artefacts/AU/* dist/; fi
+          if [ -d build/OpenAMQS61_artefacts/Release/LV2 ]; then cp -R build/OpenAMQS61_artefacts/Release/LV2/* dist/; fi
+          if [ -d build/OpenAMQS61_artefacts/LV2 ]; then cp -R build/OpenAMQS61_artefacts/LV2/* dist/; fi
+          if [ -e build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap ]; then cp -R build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap dist/; fi
+          if [ -e build/OpenAMQS61_artefacts/CLAP/OpenAM-QS61.clap ]; then cp -R build/OpenAMQS61_artefacts/CLAP/OpenAM-QS61.clap dist/; fi
           (cd dist && zip -r -y "../OpenAM-QS61-${{ matrix.name }}.zip" .)
 
       - uses: actions/upload-artifact@v4
