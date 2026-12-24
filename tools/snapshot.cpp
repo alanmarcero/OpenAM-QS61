@@ -299,6 +299,15 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
     check(std::fabs(proc2.apvts().getRawParameterValue("ctrl_c")->load() - 0.90f) < 0.02f,
           "Phase 1: A/B Compare Slot B survives state round-trip");
 
+    auto* sustain = proc2.apvts().getParameter("sustain");
+    sustain->setValueNotifyingHost(1.0f);
+    juce::MemoryBlock boolBlob;
+    proc2.getStateInformation(boolBlob);
+    sustain->setValueNotifyingHost(0.6f);
+    proc2.setStateInformation(boolBlob.getData(), static_cast<int>(boolBlob.getSize()));
+    std::printf("    (sustain after restore: %.4f)\n", sustain->getValue());
+    check(sustain->getValue() == 1.0f, "setStateInformation restores a bool parameter that held a raw 0.6");
+
     // Legacy v1 binary ('QS61') backward compatibility
     {
         juce::MemoryBlock v1;
