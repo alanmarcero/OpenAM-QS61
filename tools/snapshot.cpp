@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -570,6 +571,57 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
     check(settingsFile == juce::File("~/Library/Application Support/OpenAM-QS61.settings"),
           "LastSessionState checks the settings file that the Standalone app writes");
 #endif
+
+    // The longest release through the Post-FX delay and reverb at their maximums falls below -60 dBFS within the tail.
+    {
+        // Release 99 at note 0 with time tracking on, from the v1.01 ROM: dB under the held level at each time (s).
+        static constexpr double kT[6] = {0.0, 340.0, 400.0, 420.0, 430.0, 432.2};
+        static constexpr double kDb[6] = {0.0, -20.0, -29.0, -35.0, -46.0, -52.0};
+        const double tail = proc.getTailLengthSeconds();
+        const double sr = 48000.0;
+        suite::PostFxRack fx;
+        fx.prepare(sr);
+        suite::PostFxRack::Params fxp;
+        fxp.enabled = true;
+        fxp.delayOn = true;
+        fxp.delayDiv = 5; // A half note at 30 BPM clamps to the 1.9 s maximum.
+        fxp.delayFeedback = 0.88f;
+        fxp.delayDamp = 0.0f;
+        fxp.delayMix = 1.0f;
+        fxp.reverbOn = true;
+        fxp.reverbSize = 0.95f;
+        fxp.reverbDamp = 0.0f;
+        fxp.reverbMix = 1.0f;
+        // 120 Hz fits whole cycles into both delay taps (1.9 s and 1.425 s), so the echoes add in phase.
+        const int noteOff = int(2.0 * sr);
+        const int total = int((2.0 + tail + 5.0) * sr);
+        std::vector<float> l(512), r(512);
+        int lastLoud = 0;
+        size_t seg = 0;
+        for (int start = 0; start < total; start += 512) {
+            const int n = std::min(512, total - start);
+            for (int i = 0; i < n; ++i) {
+                const int s = start + i;
+                const double t = double(s - noteOff) / sr;
+                double env = t < 0.0 ? 1.0 : 0.0;
+                if (t >= 0.0 && t < kT[5]) {
+                    while (t >= kT[seg + 1])
+                        ++seg;
+                    env = std::pow(10.0, (kDb[seg] + (kDb[seg + 1] - kDb[seg]) * (t - kT[seg]) / (kT[seg + 1] - kT[seg])) / 20.0);
+                }
+                const auto x = float(env * std::sin(2.0 * juce::MathConstants<double>::pi * 120.0 * s / sr));
+                l[size_t(i)] = x;
+                r[size_t(i)] = x;
+            }
+            fx.process(l.data(), r.data(), n, fxp, 30.0);
+            for (int i = 0; i < n; ++i)
+                if (std::max(std::abs(l[size_t(i)]), std::abs(r[size_t(i)])) >= 1.0e-3f)
+                    lastLoud = start + i;
+        }
+        const double ring = (lastLoud - noteOff) / sr;
+        std::printf("    (tail: output falls below -60 dBFS %.1f s after note-off; tail %.0f s)\n", ring, tail);
+        check(ring < tail, "The longest release through the Post-FX delay and reverb ends within the tail");
+    }
 
     std::printf("QS61 UI & Suite Verification: %s (%d failures)\n", fails == 0 ? "ALL PASSED" : "FAILED", fails);
     return fails;
