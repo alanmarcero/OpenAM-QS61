@@ -191,6 +191,16 @@ int renderShowcaseScreenshots(AlesisQs61Processor& proc) {
     return (ok1 && okPrev && ok2 && ok3 && ok4) ? 0 : 1;
 }
 
+juce::Button* findButtonByTitle(juce::Component& root, const juce::String& title) {
+    if (auto* b = dynamic_cast<juce::Button*>(&root); b != nullptr && b->getTitle() == title)
+        return b;
+    for (auto* child : root.getChildren()) {
+        if (auto* found = findButtonByTitle(*child, title))
+            return found;
+    }
+    return nullptr;
+}
+
 // Collects label and button text, including tab pages that are not on screen.
 void collectTexts(juce::Component& root, juce::StringArray& out) {
     if (auto* l = dynamic_cast<juce::Label*>(&root))
@@ -502,6 +512,14 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             { juce::Graphics g(img2); ed->paintEntireComponent(g, false); }
             ed->setSettingsOverlayVisible(false);
             ed->setInspectorVisible(false);
+
+            auto* limBtn = findButtonByTitle(*ed, "Safety Limiter");
+            const auto darkColour = findButtonByTitle(*ed, "Previous Patch")->findColour(juce::TextButton::buttonColourId);
+            while (limBtn->getButtonText() != "LIM:-")
+                limBtn->onClick();
+            check(limBtn->findColour(juce::TextButton::buttonColourId) == darkColour, "LIM button goes dark when a click turns the limiter off");
+            limBtn->onClick();
+            check(limBtn->findColour(juce::TextButton::buttonColourId) != darkColour, "LIM button lights when a click turns the limiter on");
         }
     }
 
