@@ -500,6 +500,7 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             check(!ed->panel().isKeyboardVisible()
                   && ed->panel().currentLogicalH() == qs61ui::Qs61Panel::kNoKbCompactH,
                   "Phase 1: Collapsible on-screen keyboard hides cleanly");
+            check(qs61ui::Qs61Panel::octaveLabel(60) == "C3", "Keybed: the third C reads C3, as in the manual");
             ed->setKeyboardVisible(true);
             ed->setInspectorVisible(true);
             ed->setBrowserOverlayVisible(true);

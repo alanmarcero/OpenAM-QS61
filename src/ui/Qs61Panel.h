@@ -51,6 +51,8 @@ public:
     void setPreviewSnapshot(const AlesisQs61Processor::UiSnapshot& snap);
     // In logical pixels (kLogicalW x currentLogicalH()). Empty if the panel does not draw the button.
     juce::Rectangle<float> buttonBounds(qs61::ButtonId id) const;
+    // The manual calls MIDI note 60 C3.
+    static juce::String octaveLabel(int midiNote) { return "C" + juce::String(midiNote / 12 - 2); }
 
     void paint(juce::Graphics& g) override;
     void resized() override;
