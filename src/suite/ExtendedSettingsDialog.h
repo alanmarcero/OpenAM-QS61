@@ -30,9 +30,9 @@ struct HardwareRomInfo
 
 // Unified Commercial Extended Settings Overlay/Modal:
 // Tab 0: Audio & Low-Latency (Embedded Standalone Device Setup + Quick Buffers + ASIO Panel + Test Tone +
-//        WAV Recorder/Metronome + Zero-Latency + RT/Offline Quality + Safety Buffer + DSP Clock + Turbo MIDI)
-// Tab 1: MIDI, Learn, Macros & MPE (PC Ignore, Channel Filter, Velocity/AT Curves, Sustain Polarity, PB Range,
-//        MPE Zone/Range, CC Profiles, Editable CC Mapping Table, 8 Assignable Macros)
+//        WAV Recorder/Metronome + Zero-Latency + RT/Offline Quality + DSP Clock + Turbo MIDI)
+// Tab 1: MIDI, Learn & MPE (PC Ignore, Channel Filter, Velocity/AT Curves, Sustain Polarity, PB Range,
+//        MPE Zone/Range, CC Profiles, Editable CC Mapping Table)
 // Tab 2: Tuning & Voice (A4 Hz + Cents, Scala .scl/.kbm/.tun Loader, MTS-ESP live status, Poly Limit,
 //        Voice Stealing, Note Priority, Scale Lock, Vintage Drift, Voice Spread, Authentic DAC)
 // Tab 3: Interface, Keyboard, Library & Hardware ROM (QWERTY toggle, Theme, Zoom, Scroll Wheel, Tooltips/Hover,
@@ -69,7 +69,7 @@ public:
           pluginName_(pluginName)
     {
         setTitle("Extended Settings");
-        setDescription("Audio, Low-Latency, MIDI, MPE, Macros, Microtuning, Voice, Interface, Post-FX, and ROM Settings");
+        setDescription("Audio, Low-Latency, MIDI, MPE, Microtuning, Voice, Interface, Post-FX, and ROM Settings");
 
         closeBtn_.setButtonText("Close");
         closeBtn_.onClick = [this]() {
@@ -81,7 +81,7 @@ public:
 
         tabs_.setTabBarDepth(28);
         tabs_.addTab("Audio & Latency", juce::Colour(0xff1e222a), buildAudioTab(), true);
-        tabs_.addTab("MIDI & Macros", juce::Colour(0xff1e222a), buildMidiTab(), true);
+        tabs_.addTab("MIDI", juce::Colour(0xff1e222a), buildMidiTab(), true);
         tabs_.addTab("Tuning & Voice", juce::Colour(0xff1e222a), buildTuningTab(), true);
         tabs_.addTab("Interface & HW", juce::Colour(0xff1e222a), buildInterfaceTab(), true);
         tabs_.addTab("Post-FX", juce::Colour(0xff1e222a), buildPostFxTab(), true);
@@ -163,22 +163,8 @@ private:
                  [this](int idx) { settings_.rt.offlineQuality = idx; emitChange(); });
         addCombo("Safety Limiter:", {"Off", "Soft Clip (0 smp)", "Brickwall (0 smp)", "Lookahead (64 smp)"},
                  settings_.rt.limiterMode, [this](int idx) { settings_.rt.limiterMode = idx; emitChange(); });
-        if (auto *sb = addCombo("HW Safety Buffer:", {"0 Blocks (Host-Managed)", "1 Block (N/A)", "2 Blocks (N/A)"},
-                                settings_.rt.safetyBufferBlocks, [this](int idx) { settings_.rt.safetyBufferBlocks = idx; emitChange(); })) {
-            sb->setEnabled(false);
-            sb->setTooltip("Buffer size is managed by the host DAW or standalone audio device.");
-        }
         addToggle("Turbo MIDI (vs Authentic 31.25 kbps UART)", settings_.rt.turboMidi, [this](bool v) {
             settings_.rt.turboMidi = v; emitChange();
-        });
-        if (auto *mc = addToggle("CPU Multicore (N/A: single-core H8/510)", false, [this](bool v) {
-            settings_.rt.multicoreEnabled = v; emitChange();
-        })) {
-            mc->setEnabled(false);
-            mc->setTooltip("Cycle-accurate H8/510 mainboard emulation runs sequentially on one thread.");
-        }
-        addToggle("OpenGL UI Acceleration (restart editor)", settings_.useOpenGl, [this](bool v) {
-            settings_.useOpenGl = v; emitChange();
         });
 
         // Standalone embedded Audio/MIDI setup & quick buffer presets
@@ -349,25 +335,8 @@ private:
         };
         page->addAndMakeVisible(loadProf);
 
-        // Right column: 8 Macro Knobs + Active CC summary
+        // Right column: Active CC summary
         const int rx = 360;
-        auto *mHdr = new juce::Label({}, "Assignable Macros (1-8):");
-        mHdr->setBounds(rx, 8, 220, 22);
-        page->addAndMakeVisible(mHdr);
-        for (int i = 0; i < ExtendedSettings::kNumMacros; ++i) {
-            auto *ml = new juce::Label({}, settings_.macros[static_cast<size_t>(i)].name);
-            ml->setBounds(rx, 34 + i * 26, 86, 22);
-            page->addAndMakeVisible(ml);
-            auto *ms = new juce::Slider(juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight);
-            ms->setRange(0.0, 1.0, 0.01);
-            ms->setValue(settings_.macros[static_cast<size_t>(i)].value, juce::dontSendNotification);
-            ms->setBounds(rx + 90, 34 + i * 26, 200, 22);
-            ms->onValueChange = [this, i, ms]() {
-                settings_.macros[static_cast<size_t>(i)].value = static_cast<float>(ms->getValue());
-                emitChange();
-            };
-            page->addAndMakeVisible(ms);
-        }
 
         if (midiCc_ != nullptr) {
             const auto maps = midiCc_->allMappings(true);
