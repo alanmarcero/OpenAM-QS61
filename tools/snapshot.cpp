@@ -256,6 +256,10 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
         midi.addEvent(juce::MidiMessage::controllerEvent(3, 120, 0), 96);
         midi.addEvent(juce::MidiMessage::controllerEvent(3, 123, 0), 128);
         proc.processBlock(buf, midi);
+        // With a ROM, the firmware needs more blocks to load program 42.
+        midi.clear();
+        for (int i = 0; i < 40; ++i)
+            proc.processBlock(buf, midi);
     }
 
     // Undo / Redo + A/B Compare round-trip
