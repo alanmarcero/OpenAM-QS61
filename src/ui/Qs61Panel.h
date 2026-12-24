@@ -184,7 +184,7 @@ private:
 
     void beginGestureFor(const char* paramId);
     void endGesture();
-    void showParamContextMenu(const char* paramId, const juce::String& label, float defaultVal);
+    void showParamContextMenu(const char* paramId, const juce::String& label, float defaultVal, juce::Rectangle<float> logicalRect);
 
     std::unique_ptr<juce::FileChooser> fileChooser_;
 

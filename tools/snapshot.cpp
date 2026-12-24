@@ -542,6 +542,25 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             const int room = abCopy->getWidth() - 2 * indent;
             std::printf("    (A>B label needs %.1f px, its button has %d px)\n", double(need), room);
             check(need <= float(room), "Toolbar: the A>B label fits its button in the Windows default font");
+
+            // Right-click the master volume fader (logical x 167, centre 181, 189).
+            auto& panel = ed->panel();
+            const float sx = float(panel.getWidth()) / float(qs61ui::Qs61Panel::kLogicalW);
+            const float sy = float(panel.getHeight()) / float(panel.currentLogicalH());
+            const juce::Point<float> volCentre(181.0f * sx, 189.0f * sy);
+            const auto now = juce::Time::getCurrentTime();
+            panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), volCentre,
+                                             juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier),
+                                             juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                             &panel, &panel, now, volCentre, now, 1, false));
+            juce::Component* menu = nullptr;
+            for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+                if (auto* c = juce::Desktop::getInstance().getComponent(i); c->getName() == "menu" && c->isVisible()) menu = c;
+            const int menuX = menu != nullptr ? menu->getScreenX() : -1;
+            const int faderX = panel.getScreenX() + juce::roundToInt(167.0f * sx);
+            std::printf("    (volume menu x=%d, fader x=%d)\n", menuX, faderX);
+            check(std::abs(menuX - faderX) <= 2, "Volume fader menu opens at the fader, not at the panel edge");
+            juce::PopupMenu::dismissAllActiveMenus();
         }
     }
 
