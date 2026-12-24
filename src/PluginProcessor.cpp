@@ -2460,6 +2460,9 @@ void AlesisQs61Processor::restoreApvtsWithMasterLock(const juce::ValueTree& para
                                                      bool hasPrevMasterVol, float prevMasterVolNorm) {
     restoringState_.store(true, std::memory_order_relaxed);
     apvts_.replaceState(paramsTree);
+    // replaceState keeps a raw host value, such as 0.6, in a bool parameter.
+    for (auto* p : getParameters())
+        if (auto* b = dynamic_cast<juce::AudioParameterBool*>(p)) p->setValue(b->get() ? 1.0f : 0.0f);
     if (prevLock && hasPrevMasterVol) {
         if (auto* p = apvts_.getParameter("master_vol")) {
             p->setValueNotifyingHost(prevMasterVolNorm);
