@@ -1,5 +1,10 @@
 # OpenAM-QS61 changes
 
+## 1.3.4
+- Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
+- The keybed octave labels read C1 to C6, so the third C is C3 as in the manual and the TRANSPOSE help. They read one octave high before.
+- LOAD ROM, CHORD, RESET and INSPECTOR show their own hover help. RESET says that it reboots the unit and keeps the programs and settings in memory. Before, all four showed "Utility control".
+
 ## 1.3.3
 - Alan M programs 3, 7, 14, 22, 24, 25, 33, 34 and 35 open their filter with velocity, as their source patches do. The translation had dropped that velocity, so program 24 played 31 dB and program 35 played 16.6 dB under the bank median.
 - After a computer-keyboard key sets the transposition, one click on TRANSPOSE presses it again (it took two clicks).
