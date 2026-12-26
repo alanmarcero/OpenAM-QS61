@@ -44,6 +44,9 @@ private:
     void applyUiPreferences(const suite::ExtendedSettings& s);
     void importOrLoadFile(const juce::File& file);
     void scheduleAutoAudition();
+    void stopBrowserAudition();
+    void updateOverlayQwertyBlock();
+    bool isQwertyOrShortcutBlocked() const noexcept;
     void releaseAllQwertyNotes();
     void togglePatchBrowserOverlay();
     void toggleExtendedSettingsOverlay();
@@ -62,6 +65,7 @@ private:
     bool qwertyEnabled_ = false;
     bool showHoverBar_ = true;
     bool dragHover_ = false;
+    bool auditionActive_ = false;
     std::array<bool, 128> qwertyDown_{};
     std::uint64_t auditionSeq_ = 0;
 

@@ -38,14 +38,16 @@ public:
 
     void setInspectorVisible(bool visible);
     bool isInspectorVisible() const { return inspectorVisible_; }
-    void setKeyboardVisible(bool visible) { keyboardVisible_ = visible; repaint(); }
+    void setKeyboardVisible(bool visible);
     bool isKeyboardVisible() const noexcept { return keyboardVisible_; }
     int currentLogicalH() const noexcept {
         const int base = keyboardVisible_ ? kCompactH : kNoKbCompactH;
         return inspectorVisible_ ? (base + (kExpandedH - kCompactH)) : base;
     }
     void setQwertyEnabled(bool enabled) noexcept { qwertyEnabled_ = enabled; setWantsKeyboardFocus(enabled); }
+    void setOverlayBlockingQwerty(bool blocked);
     void releaseAllQwertyNotes();
+    void releaseAllInputs();
     void setScrollWheelEnabled(bool enabled) noexcept { scrollWheelEnabled_ = enabled; }
     void refreshSnapshot();
     void setPreviewSnapshot(const AlesisQs61Processor::UiSnapshot& snap);
@@ -177,6 +179,7 @@ private:
     int hoverUtilBtnIdx_ = -1;
     bool hoverSustain_ = false;
     bool qwertyEnabled_ = false;
+    bool overlayBlockingQwerty_ = false;
     bool scrollWheelEnabled_ = true;
     float dragLastY_ = 0.0f;
     float dragLastNorm_ = 0.0f;
