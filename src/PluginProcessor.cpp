@@ -546,22 +546,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout AlesisQs61Processor::createP
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
     auto pctFmt = [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + " %"; };
+    auto pctParse = [](const juce::String& s) {
+        const auto clean = s.trim();
+        if (clean.endsWithChar('%'))
+            return clean.dropLastCharacters(1).trim().getFloatValue() * 0.01f;
+        const float raw = clean.getFloatValue();
+        return (raw > 1.5f) ? (raw * 0.01f) : raw;
+    };
+    auto pitchParse = [](const juce::String& s) {
+        const float pct = s.trim().trimCharactersAtEnd("%").trim().getFloatValue();
+        return std::clamp(0.5f + pct / 200.0f, 0.0f, 1.0f);
+    };
 
     auto perfGroup = std::make_unique<juce::AudioProcessorParameterGroup>("perf", "Performance", "|");
     perfGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "master_vol", 1 }, "Master Volume",
         juce::NormalisableRange<float>(0.0f, 1.25f, 0.005f), 0.85f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + " %"; })));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(pctFmt)
+            .withValueFromStringFunction(pctParse)));
     perfGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "pitch_wheel", 1 }, "Pitch Wheel",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.002f), 0.5f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int) { return juce::String((v - 0.5f) * 200.0f, 1) + " %"; })));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction([](float v, int) { return juce::String((v - 0.5f) * 200.0f, 1) + " %"; })
+            .withValueFromStringFunction(pitchParse)));
     perfGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "mod_wheel", 1 }, "Mod Wheel",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.002f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     perfGroup->addChild(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "sustain", 1 }, "Sustain Pedal", false));
     layout.add(std::move(perfGroup));
@@ -570,26 +583,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout AlesisQs61Processor::createP
     ctrlGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "ctrl_a", 1 }, "Controller A",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.002f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     ctrlGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "ctrl_b", 1 }, "Controller B",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.002f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     ctrlGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "ctrl_c", 1 }, "Controller C",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.002f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     ctrlGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "ctrl_d", 1 }, "Controller D",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.002f), 0.5f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     layout.add(std::move(ctrlGroup));
 
     auto fxGroup = std::make_unique<juce::AudioProcessorParameterGroup>("fx", "Effects", "|");
     fxGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "fx_mix", 1 }, "FX Wet Mix",
         juce::NormalisableRange<float>(0.0f, 1.5f, 0.01f), 1.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt)));
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(pctFmt).withValueFromStringFunction(pctParse)));
     layout.add(std::move(fxGroup));
 
     return layout;

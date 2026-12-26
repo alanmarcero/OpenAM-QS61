@@ -214,10 +214,42 @@ Qs61Panel::Qs61Panel(AlesisQs61Processor& proc) : proc_(proc) {
 }
 
 Qs61Panel::~Qs61Panel() {
+    juce::PopupMenu::dismissAllActiveMenus();
     fileChooser_.reset();
     stopTimer();
+    releaseAllInputs();
+}
+
+void Qs61Panel::setKeyboardVisible(bool visible) {
+    if (!visible)
+        releaseAllInputs();
+    keyboardVisible_ = visible;
+    repaint();
+}
+
+void Qs61Panel::setOverlayBlockingQwerty(bool blocked) {
+    overlayBlockingQwerty_ = blocked;
+    if (blocked)
+        releaseAllQwertyNotes();
+}
+
+void Qs61Panel::releaseAllInputs() {
     releaseAllQwertyNotes();
+    if (activeHwBtnIdx_ >= 0 && activeHwBtnIdx_ < static_cast<int>(hwButtons_.size())) {
+        proc_.uiSetButton(hwButtons_[static_cast<size_t>(activeHwBtnIdx_)].id, false);
+    }
+    if (dragMode_ == DragMode::PitchWheel || std::abs(snap_.pitchWheel - 0.5f) > 1e-4f) {
+        snap_.pitchWheel = 0.5f;
+        proc_.uiSetPitchWheel(0.5f);
+    }
+    if (activeMouseMidi_ >= 0) {
+        proc_.uiSetKey(activeMouseMidi_, false);
+    }
     endGesture();
+    dragMode_ = DragMode::None;
+    activeHwBtnIdx_ = -1;
+    activeFaderIdx_ = -1;
+    activeMouseMidi_ = -1;
 }
 
 void Qs61Panel::beginGestureFor(const char* paramId) {
@@ -1377,7 +1409,9 @@ void Qs61Panel::mouseDrag(const juce::MouseEvent& e) {
     }
 }
 
-void Qs61Panel::mouseUp(const juce::MouseEvent&) {
+void Qs61Panel::mouseUp(const juce::MouseEvent& e) {
+    if (e.mods.isRightButtonDown() && !e.mods.isLeftButtonDown())
+        return;
     if (dragMode_ == DragMode::HwButton && activeHwBtnIdx_ >= 0) {
         proc_.uiSetButton(hwButtons_[static_cast<size_t>(activeHwBtnIdx_)].id, false);
     }
@@ -1409,6 +1443,7 @@ void Qs61Panel::mouseDoubleClick(const juce::MouseEvent& e) {
     const auto p = toLogical(e.position);
     static constexpr const char* kFaderParamIds[5] = { "master_vol", "ctrl_a", "ctrl_b", "ctrl_c", "ctrl_d" };
     if (const int f = hitTestFader(p); f >= 0) {
+        proc_.midiCc().clearOverride(kFaderParamIds[f]);
         beginGestureFor(kFaderParamIds[f]);
         if (f == 0) proc_.uiSetMasterVolume(0.85f);
         if (f > 0) proc_.uiSetSlider(f - 1, (f == 4) ? 0.5f : 0.0f);
@@ -1418,6 +1453,7 @@ void Qs61Panel::mouseDoubleClick(const juce::MouseEvent& e) {
         return;
     }
     if (modWheelRect_.contains(p)) {
+        proc_.midiCc().clearOverride("mod_wheel");
         beginGestureFor("mod_wheel");
         proc_.uiSetModWheel(0.0f);
         endGesture();
@@ -1426,6 +1462,7 @@ void Qs61Panel::mouseDoubleClick(const juce::MouseEvent& e) {
         return;
     }
     if (inspectorVisible_ && inspectorFxMixRect_.expanded(2.0f, 4.0f).contains(p)) {
+        proc_.midiCc().clearOverride("fx_mix");
         beginGestureFor("fx_mix");
         proc_.uiSetFxMix(1.0f);
         endGesture();
@@ -1567,16 +1604,29 @@ void Qs61Panel::releaseAllQwertyNotes() {
 }
 
 void Qs61Panel::focusLost(FocusChangeType) {
-    releaseAllQwertyNotes();
+    releaseAllInputs();
 }
 
 bool Qs61Panel::keyPressed(const juce::KeyPress& key) {
     if (!qwertyEnabled_) return false;
+    if (overlayBlockingQwerty_
+        || dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr
+        || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) {
+        releaseAllQwertyNotes();
+        return false;
+    }
     return pressQwertyKey(key, qwertyKeysDown_, proc_);
 }
 
 bool Qs61Panel::keyStateChanged(bool isKeyDown) {
     if (!qwertyEnabled_) return false;
+    const bool blocked = overlayBlockingQwerty_
+        || dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr
+        || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
+    if (blocked) {
+        releaseAllQwertyNotes();
+        return false;
+    }
     return syncQwertyNotes(qwertyKeysDown_, proc_, isKeyDown);
 }
 
@@ -1654,7 +1704,17 @@ void Qs61Panel::showSampleRomContextMenu() {
         }
         menu.addItem(2, label);
     }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
+    auto opts = juce::PopupMenu::Options().withTargetComponent(this);
+    for (const auto& ub : utilButtons_) {
+        if (ub.id == "load_srom") {
+            const auto toLocal = juce::AffineTransform::scale(
+                static_cast<float>(getWidth()) / static_cast<float>(kLogicalW),
+                static_cast<float>(getHeight()) / std::max(1.0f, static_cast<float>(currentLogicalH())));
+            opts = opts.withTargetScreenArea(localAreaToGlobal(ub.rect.transformedBy(toLocal).getSmallestIntegerContainer()));
+            break;
+        }
+    }
+    menu.showMenuAsync(opts,
         [safe = juce::Component::SafePointer<Qs61Panel>(this)](int result) {
             if (safe == nullptr) return;
             if (result == 1) {

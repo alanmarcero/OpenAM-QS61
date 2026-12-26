@@ -118,12 +118,36 @@ AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
 
 AlesisQs61Editor::~AlesisQs61Editor() {
     stopTimer();
-    ++auditionSeq_;
+    stopBrowserAudition();
     releaseAllQwertyNotes();
+    panel_.releaseAllInputs();
     fileChooser_.reset();
     patchBrowser_.reset();
     settingsDialog_.reset();
     suiteToolbar_.reset();
+}
+
+void AlesisQs61Editor::stopBrowserAudition() {
+    ++auditionSeq_;
+    if (auditionActive_) {
+        auditionActive_ = false;
+        processor_.allNotesOff();
+    }
+}
+
+void AlesisQs61Editor::updateOverlayQwertyBlock() {
+    const bool overlayOpen = (patchBrowser_ != nullptr && patchBrowser_->isVisible())
+        || (settingsDialog_ != nullptr && settingsDialog_->isVisible());
+    panel_.setOverlayBlockingQwerty(overlayOpen);
+    if (overlayOpen)
+        releaseAllQwertyNotes();
+}
+
+bool AlesisQs61Editor::isQwertyOrShortcutBlocked() const noexcept {
+    return (patchBrowser_ != nullptr && patchBrowser_->isVisible())
+        || (settingsDialog_ != nullptr && settingsDialog_->isVisible())
+        || dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr
+        || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
 }
 
 void AlesisQs61Editor::applyUiPreferences(const suite::ExtendedSettings& s) {
@@ -175,6 +199,8 @@ void AlesisQs61Editor::setInspectorVisible(bool visible) {
 }
 
 void AlesisQs61Editor::setKeyboardVisible(bool visible) {
+    if (!visible)
+        releaseAllQwertyNotes();
     keyboardVisible_ = visible;
     panel_.setKeyboardVisible(visible);
     if (suiteToolbar_) suiteToolbar_->setKeyboardVisibleState(visible);
@@ -184,16 +210,16 @@ void AlesisQs61Editor::setKeyboardVisible(bool visible) {
 
 void AlesisQs61Editor::setBrowserOverlayVisible(bool show) {
     if (show && !patchBrowser_) { togglePatchBrowserOverlay(); return; }
-    if (!show && patchBrowser_) { ++auditionSeq_; patchBrowser_.reset(); repaint(); }
+    if (!show && patchBrowser_) { stopBrowserAudition(); patchBrowser_.reset(); updateOverlayQwertyBlock(); repaint(); }
 }
 
 void AlesisQs61Editor::setSettingsOverlayVisible(bool show) {
     if (show && !settingsDialog_) { toggleExtendedSettingsOverlay(); return; }
-    if (!show && settingsDialog_) { settingsDialog_.reset(); repaint(); }
+    if (!show && settingsDialog_) { settingsDialog_.reset(); updateOverlayQwertyBlock(); repaint(); }
 }
 
 void AlesisQs61Editor::togglePatchBrowserOverlay() {
-    if (patchBrowser_) { ++auditionSeq_; patchBrowser_.reset(); repaint(); return; }
+    if (patchBrowser_) { stopBrowserAudition(); patchBrowser_.reset(); updateOverlayQwertyBlock(); repaint(); return; }
     settingsDialog_.reset();
     processor_.rebuildPatchManagerBanks();
 
@@ -203,6 +229,7 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
         processor_.loadPatchRecord(r);
     };
     cb.onAutoAudition = [this] { scheduleAutoAudition(); };
+    cb.onStopAudition = [this] { stopBrowserAudition(); };
     cb.onSavePatch = [this](const juce::String& n, const juce::String& cat) {
         processor_.saveCurrentPatchToUserBank(n, "user_default", cat);
     };
@@ -279,17 +306,18 @@ void AlesisQs61Editor::togglePatchBrowserOverlay() {
                                   });
     };
     cb.onRescan = [this] { processor_.rebuildPatchManagerBanks(); };
-    cb.onClose = [this] { ++auditionSeq_; patchBrowser_.reset(); repaint(); };
+    cb.onClose = [this] { stopBrowserAudition(); patchBrowser_.reset(); updateOverlayQwertyBlock(); repaint(); };
 
     patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
     patchBrowser_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF9BE665)));
     addAndMakeVisible(*patchBrowser_);
+    updateOverlayQwertyBlock();
     resized();
 }
 
 void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
-    if (settingsDialog_) { settingsDialog_.reset(); repaint(); return; }
-    ++auditionSeq_;
+    if (settingsDialog_) { settingsDialog_.reset(); updateOverlayQwertyBlock(); repaint(); return; }
+    stopBrowserAudition();
     patchBrowser_.reset();
 
     suite::ExtendedSettingsDialog::Callbacks cb;
@@ -302,7 +330,7 @@ void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
         applyUiPreferences(next);
     };
     cb.onSaveDefaults = [this]() { processor_.getExtendedSettings().saveDefaults("OpenAM-QS61"); };
-    cb.onClose = [this] { settingsDialog_.reset(); repaint(); };
+    cb.onClose = [this] { settingsDialog_.reset(); updateOverlayQwertyBlock(); repaint(); };
 
     auto romInfo = processor_.buildHardwareRomInfo();
     romInfo.onBrowseRom = [this] {
@@ -349,6 +377,7 @@ void AlesisQs61Editor::toggleExtendedSettingsOverlay() {
         processor_.getExtendedSettings(), &processor_.midiCc(), &processor_.mtsClient(), romInfo, std::move(cb), "OpenAM-QS61");
     settingsDialog_->setTheme(suite::ToolbarTheme::forTheme(uiTheme_, juce::Colour(0xFF9BE665)));
     addAndMakeVisible(*settingsDialog_);
+    updateOverlayQwertyBlock();
     resized();
 }
 
@@ -414,6 +443,7 @@ void AlesisQs61Editor::scheduleAutoAudition() {
         kAutoAuditionDelayMs,
         [safe = juce::Component::SafePointer<AlesisQs61Editor>(this), seq] {
             if (safe != nullptr && safe->auditionSeq_ == seq) {
+                safe->auditionActive_ = true;
                 safe->processor_.uiAuditionChord();
             }
         });
@@ -445,18 +475,32 @@ void AlesisQs61Editor::releaseAllQwertyNotes() {
 
 void AlesisQs61Editor::focusLost(FocusChangeType /*cause*/) {
     releaseAllQwertyNotes();
+    panel_.releaseAllInputs();
 }
 
 bool AlesisQs61Editor::keyPressed(const juce::KeyPress& key) {
+    if (key == juce::KeyPress::escapeKey) {
+        if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+            setBrowserOverlayVisible(false);
+            return true;
+        }
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+            setSettingsOverlayVisible(false);
+            return true;
+        }
+        stopBrowserAudition();
+        releaseAllQwertyNotes();
+        panel_.releaseAllInputs();
+        processor_.allNotesOff();
+        return true;
+    }
+    if (isQwertyOrShortcutBlocked()) {
+        releaseAllQwertyNotes();
+        return false;
+    }
     if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z')) {
         if (key.getModifiers().isShiftDown()) processor_.performRedo();
         else                                  processor_.performUndo();
-        return true;
-    }
-    if (key == juce::KeyPress::escapeKey) {
-        ++auditionSeq_;
-        releaseAllQwertyNotes();
-        processor_.allNotesOff();
         return true;
     }
     if (!qwertyEnabled_) return false;
@@ -466,6 +510,10 @@ bool AlesisQs61Editor::keyPressed(const juce::KeyPress& key) {
 
 bool AlesisQs61Editor::keyStateChanged(bool isKeyDown) {
     if (!qwertyEnabled_) return false;
+    if (isQwertyOrShortcutBlocked()) {
+        releaseAllQwertyNotes();
+        return false;
+    }
     if (hasKeyboardFocus(true) && !hasKeyboardFocus(false)) return false;
     return qs61ui::syncQwertyNotes(qwertyDown_, processor_, isKeyDown);
 }

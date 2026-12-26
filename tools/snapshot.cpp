@@ -172,20 +172,25 @@ int renderShowcaseScreenshots(AlesisQs61Processor& proc) {
     auto ctrlSnap = makeShowcaseSnapshot(
         "Straight 8    ", "BANK: PRESET1 ", 121, true, false,
         { 8, 6, 4, 2 }, { 0.95f, 0.72f, 0.48f, 0.24f }, 0.58f, true);
+    ctrlSnap.currentProgram = 121;
     ctrlSnap.hw.sg.activeCount = 8;
     ctrlSnap.hw.sg.peakL = 0.56f;
     ctrlSnap.hw.sg.peakR = 0.52f;
+    proc.setCurrentProgram(121);
     ed->setInspectorVisible(false);
     ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().setPreviewSnapshot(ctrlSnap);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(80);
     const bool ok3 = saveComponentPng(*ed, "docs/screenshots/controllers-live.png");
 
+    proc.setCurrentProgram(0);
     const auto editSnap = makeShowcaseSnapshot(
         "SND1:VOICE    ", "Snd:GrndPianoL", 0, true, true,
         { 0, 0, 0, 0 }, { 0.95f, 0.72f, 0.48f, 0.24f }, 0.0f, false);
     ed->setInspectorVisible(false);
     ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
     ed->panel().setPreviewSnapshot(editSnap);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(80);
     const bool ok4 = saveComponentPng(*ed, "docs/screenshots/edit-mode.png");
 
     ed.reset();
@@ -615,6 +620,129 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
             std::printf("    (utility hover help: %s)\n", utilHelp.joinIntoString(" | ").toRawUTF8());
             check(utilHelp.size() == 4 && !utilHelp.contains("Utility control") && utilHelp[2].contains("reboot"),
                   "Panel: LOAD ROM, CHORD, RESET and INSPECTOR say what they do");
+
+            // ATC1-c11: Formatted direct value entry parses bipolar pitch_wheel %, master_vol %, and ctrl_a %
+            check(proc2.midiCc().applyDirectValueText("pitch_wheel", "0")
+                      && std::fabs(proc2.apvts().getRawParameterValue("pitch_wheel")->load() - 0.50f) < 0.01f,
+                  "applyDirectValueText('pitch_wheel', '0') centers Pitch Wheel at 0.50 (0.0 %)");
+            check(proc2.midiCc().applyDirectValueText("pitch_wheel", "-50 %")
+                      && std::fabs(proc2.apvts().getRawParameterValue("pitch_wheel")->load() - 0.25f) < 0.01f,
+                  "applyDirectValueText('pitch_wheel', '-50 %') maps to 0.25 (-50.0 %)");
+            proc2.midiCc().resetParamToDefault("pitch_wheel");
+            check(proc2.midiCc().applyDirectValueText("ctrl_a", "50 %")
+                      && std::fabs(proc2.apvts().getRawParameterValue("ctrl_a")->load() - 0.50f) < 0.01f,
+                  "applyDirectValueText('ctrl_a', '50 %') maps to 0.50");
+            check(proc2.midiCc().applyDirectValueText("master_vol", "100 %")
+                      && std::fabs(proc2.apvts().getRawParameterValue("master_vol")->load() - 1.00f) < 0.01f,
+                  "applyDirectValueText('master_vol', '100 %') maps to 1.00");
+
+            // TX81Z-c13: WavDragButton right-click / Alt-click drag does not trigger renderWavFile
+            int wavDrags = 0;
+            suite::WavDragButton wavBtn;
+            wavBtn.setBounds(0, 0, 36, 22);
+            wavBtn.renderWavFile = [&wavDrags]() { ++wavDrags; return juce::File{}; };
+            const auto t0 = juce::Time::getCurrentTime();
+            const juce::Point<float> p0(10.0f, 10.0f), p1(24.0f, 10.0f);
+            wavBtn.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p0, rightClick,
+                                              juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                              &wavBtn, &wavBtn, t0, p0, t0, 1, false));
+            wavBtn.mouseDrag(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p1, rightClick,
+                                              juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                              &wavBtn, &wavBtn, t0, p0, t0, 1, false));
+            wavBtn.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p1, rightClick,
+                                            juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                            &wavBtn, &wavBtn, t0, p0, t0, 1, false));
+            check(wavDrags == 0, "WavDragButton ignores right-click drag");
+
+            // Wave 2A: Real-OS JUCE 8 mouseUp (leftButtonModifier set on release) + stray right-button release ignored + off-keybed glissando
+            {
+                const juce::ModifierKeys leftMods(juce::ModifierKeys::leftButtonModifier);
+                const juce::Point<float> keyPt(40.0f * sx, 550.0f * sy);
+                panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), keyPt, leftMods,
+                                                 juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                 &panel, &panel, t0, keyPt, t0, 1, false));
+                // Stray right-only mouseUp must NOT drop the held key
+                panel.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), keyPt, rightClick,
+                                               juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                               &panel, &panel, t0, keyPt, t0, 1, false));
+                // Off-keybed drag releases note cleanly
+                const juce::Point<float> offKeyPt(40.0f * sx, 340.0f * sy);
+                panel.mouseDrag(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), offKeyPt, leftMods,
+                                                 juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                 &panel, &panel, t0, keyPt, t0, 1, false));
+                panel.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), offKeyPt, leftMods,
+                                               juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                               &panel, &panel, t0, keyPt, t0, 1, false));
+
+                // Pitch wheel snaps back to 0.50 on JUCE 8 leftButtonModifier mouseUp AND on setKeyboardVisible(false)
+                const juce::Point<float> pwPt(65.0f * sx, 140.0f * sy);
+                panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pwPt, leftMods,
+                                                 juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                 &panel, &panel, t0, pwPt, t0, 1, false));
+                check(std::fabs(proc2.apvts().getRawParameterValue("pitch_wheel")->load() - 0.50f) > 0.05f,
+                      "Pitch wheel drag bends away from 0.50");
+                panel.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pwPt, leftMods,
+                                               juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                               &panel, &panel, t0, pwPt, t0, 1, false));
+                check(std::fabs(proc2.apvts().getRawParameterValue("pitch_wheel")->load() - 0.50f) < 0.01f,
+                      "JUCE 8 leftButtonModifier mouseUp centers Pitch Wheel at 0.50");
+
+                panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), pwPt, leftMods,
+                                                 juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                 &panel, &panel, t0, pwPt, t0, 1, false));
+                ed->setKeyboardVisible(false);
+                check(std::fabs(proc2.apvts().getRawParameterValue("pitch_wheel")->load() - 0.50f) < 0.01f,
+                      "Hiding keyboard centers bent Pitch Wheel cleanly");
+                ed->setKeyboardVisible(true);
+            }
+
+            // Wave 2C: CC override reset when host parameter is ALREADY at default
+            {
+                proc2.midiCc().resetParamToDefault("ctrl_a");
+                proc2.midiCc().assignCc("ctrl_a", 12);
+                proc2.midiCc().applyCc(12, 100);
+                check(proc2.midiCc().hasOverride("ctrl_a"), "CC 12 creates override on ctrl_a");
+                proc2.midiCc().resetParamToDefault("ctrl_a");
+                check(!proc2.midiCc().hasOverride("ctrl_a") && std::fabs(proc2.midiCc().valueFor("ctrl_a")) < 0.01f,
+                      "resetParamToDefault clears CC override even when host param was already at default");
+
+                proc2.midiCc().applyCc(12, 96);
+                const float sx2 = float(panel.getWidth()) / float(qs61ui::Qs61Panel::kLogicalW);
+                const float sy2 = float(panel.getHeight()) / float(panel.currentLogicalH());
+                const juce::Point<float> ctrlACentre(220.0f * sx2, 189.0f * sy2);
+                panel.mouseDoubleClick(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), ctrlACentre,
+                                                        juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                                                        juce::MouseInputSource::defaultPressure, 0.0f, 0.0f, 0.0f, 0.0f,
+                                                        &panel, &panel, t0, ctrlACentre, t0, 2, false));
+                check(!proc2.midiCc().hasOverride("ctrl_a"),
+                      "Double-clicking Controller A fader clears CC override when host param is at default");
+                proc2.midiCc().assignCc("ctrl_a", -1);
+            }
+
+            // Wave 2B & 2D: Overlay QWERTY / Cmd+Z guard + Esc closes overlay + ExtendedSettingsDialog ROM label height >= 180
+            {
+                ed->setBrowserOverlayVisible(true);
+                check(!ed->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)),
+                      "Cmd+Z is blocked while Patch Browser overlay is open");
+                check(ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)),
+                      "Esc closes Patch Browser overlay");
+                ed->setSettingsOverlayVisible(true);
+                int maxRomLblH = 0;
+                std::function<void(juce::Component&)> scanRomLbl = [&](juce::Component& c) {
+                    if (auto* lbl = dynamic_cast<juce::Label*>(&c))
+                        if (lbl->getText().contains("Expected:") && lbl->getText().contains("SHA-256:"))
+                            maxRomLblH = std::max(maxRomLblH, lbl->getHeight());
+                    if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(&c))
+                        for (int ti = 0; ti < tabs->getNumTabs(); ++ti)
+                            if (auto* page = tabs->getTabContentComponent(ti))
+                                scanRomLbl(*page);
+                    for (auto* ch : c.getChildren())
+                        scanRomLbl(*ch);
+                };
+                scanRomLbl(*ed);
+                ed->setSettingsOverlayVisible(false);
+                check(maxRomLblH >= 180, "ExtendedSettingsDialog Interface & HW ROM status label has >= 180 px height");
+            }
         }
     }
 
@@ -1001,6 +1129,7 @@ int main(int argc, char** argv) {
     bool allowShowcase = false;
     bool allowNoRom = false;
     bool verifyUi = false;
+    juce::String settingsOutPath;
     for (int i = 1; i < argc; ++i) {
         if (juce::String(argv[i]) == "--showcase") {
             allowShowcase = true;
@@ -1010,6 +1139,9 @@ int main(int argc, char** argv) {
         }
         if (juce::String(argv[i]) == "--verify-ui" || juce::String(argv[i]) == "--test-ui") {
             verifyUi = true;
+        }
+        if (juce::String(argv[i]) == "--render-settings-hw" && i + 1 < argc) {
+            settingsOutPath = argv[++i];
         }
     }
 
@@ -1029,6 +1161,22 @@ int main(int argc, char** argv) {
 
     if (verifyUi) {
         return runUiSuiteVerification(proc) == 0 ? 0 : 1;
+    }
+    if (settingsOutPath.isNotEmpty()) {
+        std::unique_ptr<AlesisQs61Editor> ed(static_cast<AlesisQs61Editor*>(proc.createEditor()));
+        const int chromeH = AlesisQs61Editor::kToolbarH + AlesisQs61Editor::kHoverH;
+        ed->setSize(qs61ui::Qs61Panel::kLogicalW, qs61ui::Qs61Panel::kCompactH + chromeH);
+        ed->setSettingsOverlayVisible(true);
+        std::function<void(juce::Component&)> selectHwTab = [&](juce::Component& c) {
+            if (auto* tabs = dynamic_cast<juce::TabbedComponent*>(&c))
+                for (int ti = 0; ti < tabs->getNumTabs(); ++ti)
+                    if (tabs->getTabNames()[ti].containsIgnoreCase("Interface"))
+                        tabs->setCurrentTabIndex(ti, false);
+            for (auto* ch : c.getChildren())
+                selectHwTab(*ch);
+        };
+        selectHwTab(*ed);
+        return saveComponentPng(*ed, settingsOutPath) ? 0 : 1;
     }
 
     auto snap0 = proc.getUiSnapshot(false);
