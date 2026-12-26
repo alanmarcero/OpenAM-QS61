@@ -1,5 +1,10 @@
 # OpenAM-QS61 changes
 
+## 1.3.5
+- Centered the pitch wheel and released held notes when hiding the keybed, panicking, or closing overlays, and made `Esc` close Browser and Settings overlays before triggering panic.
+- Direct value entry pre-fills and parses formatted parameter values (including bipolar pitch wheel percentages), and resetting to default clears active MIDI CC overrides.
+- Anchored Patch Browser and `+ SROM / SF2` popup menus, guarded buttons against right-click and Alt-click activation, and fixed Extended Settings ROM status layout.
+
 ## 1.3.4
 - Right-click and Alt-click on a toolbar button or the master volume do nothing. Before, they ran the button, moved the volume to the pointer or reset it to 0 dB.
 - The keybed octave labels read C1 to C6, so the third C is C3 as in the manual and the TRANSPOSE help. They read one octave high before.
