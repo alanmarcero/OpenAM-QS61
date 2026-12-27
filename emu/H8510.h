@@ -4,6 +4,15 @@
 #include "H8510Intc.h"
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define QS61_BSWAP16(x) _byteswap_ushort(x)
+#endif
+#if !defined(_MSC_VER) || defined(__clang__)
+#define QS61_BSWAP16(x) __builtin_bswap16(x)
+#endif
 
 namespace qs61 {
 
@@ -96,13 +105,15 @@ private:
                                          | read8Fast(nextAddrInPage(addr)));
         }
         if (fastRom_) {
-            if (addr < 0x00FE7Fu || (addr >= 0x010000u && addr < 0x0FFFFFu)) {
-                return static_cast<uint16_t>((static_cast<uint16_t>(fastRom_[addr & 0x7FFFFu]) << 8)
-                                             | fastRom_[(addr + 1u) & 0x7FFFFu]);
+            if ((addr < 0x00FE7Fu || (addr >= 0x010000u && addr < 0x0FFFFFu)) && (addr & 0x7FFFFu) < 0x7FFFFu) {
+                uint16_t raw = 0;
+                std::memcpy(&raw, fastRom_ + (addr & 0x7FFFFu), sizeof(raw));
+                return QS61_BSWAP16(raw);
             }
             if (addr >= 0x100000u && addr < 0x11FFFFu) {
-                const uint32_t off = addr - 0x100000u;
-                return static_cast<uint16_t>((static_cast<uint16_t>(fastSram_[off]) << 8) | fastSram_[off + 1u]);
+                uint16_t raw = 0;
+                std::memcpy(&raw, fastSram_ + (addr - 0x100000u), sizeof(raw));
+                return QS61_BSWAP16(raw);
             }
         }
         return bus_.read16(addr);
@@ -115,9 +126,8 @@ private:
             return;
         }
         if (fastSram_ && addr >= 0x100000u && addr < 0x11FFFFu) {
-            const uint32_t off = addr - 0x100000u;
-            fastSram_[off] = static_cast<uint8_t>(val >> 8);
-            fastSram_[off + 1u] = static_cast<uint8_t>(val & 0xFFu);
+            const uint16_t be = QS61_BSWAP16(val);
+            std::memcpy(fastSram_ + (addr - 0x100000u), &be, sizeof(be));
             return;
         }
         bus_.write16(addr, val);

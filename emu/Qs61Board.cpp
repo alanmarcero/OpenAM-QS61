@@ -70,6 +70,7 @@ Qs61Board::Qs61Board()
       keyscan(periph.intc),
       cpu(*this, periph.intc) {
     soundRom.hintCategory.reserve(40);
+    periph.setFastPanel(&panel);
     cpu.setFastMemory(rom.data(), sram.data());
 }
 
@@ -101,6 +102,7 @@ RomLoadInfo Qs61Board::loadRom(const uint8_t* rawBytes, size_t len, bool preserv
     }
 
     romLoaded = true;
+    cpu.setFastMemory(rom.data(), sram.data());
     soundRom.buildVirtualDirectoryFromEprom(rom.data(), rom.size());
     reset(preserveSram);
 
@@ -177,6 +179,7 @@ void Qs61Board::reset(bool preserveSram) {
     if (!preserveSram) {
         std::fill(sram.begin(), sram.end(), uint8_t(0));
     }
+    cpu.setFastMemory(rom.data(), sram.data());
     panel.reset();
     lcd.reset();
     periph.reset();

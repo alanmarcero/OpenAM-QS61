@@ -646,6 +646,9 @@ void AlesisSgAsic::stepSilentFrame() {
 
     const bool useExternal = soundRom_.hasExternalRom();
     const double invUnity = invPitchUnity();
+    uint32_t currentCacheGen = 0u;
+    if (!useExternal)
+        currentCacheGen = soundRom_.cacheGeneration();
     for (auto& v : voices) {
         if (!v.active) continue;
         const float rampCoeff = ((v.routeReg & 0x03u) == 0x01u) ? kFastRampCoeff : kNormalRampCoeff;
@@ -655,7 +658,7 @@ void AlesisSgAsic::stepSilentFrame() {
         if (v.filterTarget == 0 && v.filterCur < 1e-20f) v.filterCur = 0.0f;
         v.lastSample = 0.0f;
         const bool useExternalVoice = useExternal || v.startAddr >= Qs61SoundRom::kInternalWordLimit;
-        const uint32_t cacheGen = useExternalVoice ? 0u : soundRom_.cacheGeneration();
+        const uint32_t cacheGen = useExternalVoice ? 0u : currentCacheGen;
         advanceVoicePositionOnly(v, computeVoiceBounds(v), static_cast<double>(v.phaseInc) * invUnity,
                                  useExternalVoice, cacheGen);
         applyOnePoleFilter(v, 0.0f);
@@ -691,6 +694,9 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
 
     const bool useExternal = soundRom_.hasExternalRom();
     const double invUnity = invPitchUnity();
+    uint32_t currentCacheGen = 0u;
+    if (!useExternal)
+        currentCacheGen = soundRom_.cacheGeneration();
 
     for (int i = 0; i < 64; ++i) {
         SgVoiceState& v = voices[static_cast<size_t>(i)];
@@ -709,7 +715,7 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         const VoiceBounds bounds = computeVoiceBounds(v);
         const double step = static_cast<double>(v.phaseInc) * invUnity;
 
-        uint32_t cacheGen = useExternalVoice ? 0u : soundRom_.cacheGeneration();
+        uint32_t cacheGen = useExternalVoice ? 0u : currentCacheGen;
 
         if (v.ampCur < 0.05f && v.ampTarget == 0) {
             v.ampCur = 0.0f;
@@ -725,7 +731,8 @@ void AlesisSgAsic::renderSampleMulti(AlesisFxAsic& fxAsic, float masterVol,
         if (!useExternalVoice && !oneShotDone && (v.cachedWave == nullptr || v.cachedGen != cacheGen)) {
             v.cachedWave = soundRom_.resolveVirtualWave(
                 v.startAddr, bounds.effLoopStart, bounds.effEnd, v.isOneShot);
-            cacheGen = soundRom_.cacheGeneration();
+            currentCacheGen = soundRom_.cacheGeneration();
+            cacheGen = currentCacheGen;
             v.cachedGen = cacheGen;
             if (v.cachedWave == nullptr) {
                 v.pendingAsyncWave = true;

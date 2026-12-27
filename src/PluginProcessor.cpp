@@ -4,10 +4,22 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#define OPENAM_CPU_PAUSE() _mm_pause()
+#endif
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(OPENAM_CPU_PAUSE)
+#define OPENAM_CPU_PAUSE() __asm__ __volatile__("yield")
+#endif
+#if !defined(OPENAM_CPU_PAUSE)
+#define OPENAM_CPU_PAUSE() std::atomic_signal_fence(std::memory_order_seq_cst)
+#endif
 
 namespace {
 
@@ -2312,7 +2324,20 @@ void AlesisQs61Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::M
     if (nonRt) {
         lock.lock();
     }
-    if (!nonRt && !lock.try_lock()) {
+    if (!nonRt) {
+        (void)lock.try_lock();
+        int spinTry = 0;
+        while (!lock.owns_lock() && spinTry < 8) {
+            int pauseStep = 0;
+            while (pauseStep < 64) {
+                OPENAM_CPU_PAUSE();
+                ++pauseStep;
+            }
+            (void)lock.try_lock();
+            ++spinTry;
+        }
+    }
+    if (!lock.owns_lock()) {
         queuePendingMidi(midiMessages);
         midiMessages.clear();
         return;
@@ -2445,22 +2470,13 @@ void AlesisQs61Processor::setCurrentProgram(int index) {
     setCurrentBankAndProgram(-1, index);
 }
 
-void AlesisQs61Processor::refreshProgramNameCache(const std::array<std::array<std::string, 128>, 5>& names,
-                                                  bool hasRom) {
-    std::lock_guard<std::mutex> lock(nameCacheMutex_);
-    cachedBankNames_ = names;
-    nameCacheHasRom_ = hasRom;
-}
-
 const juce::String AlesisQs61Processor::getProgramName(int index) {
     const int slot = std::clamp(index, 0, 127);
     const int bank = currentBank_.load(std::memory_order_relaxed);
-    if (bank >= 0 && bank <= 4) {
-        std::lock_guard<std::mutex> lock(nameCacheMutex_);
-        if (nameCacheHasRom_) {
-            const auto& cached = cachedBankNames_[static_cast<size_t>(bank)][static_cast<size_t>(slot)];
-            if (!cached.empty()) return juce::String(cached);
-        }
+    if (bank >= 0 && bank <= 4 && programNameCacheBuf_ != nullptr) {
+        const auto cache = programNameCacheBuf_->read();
+        if (cache.hasRom && cache.names[bank][slot][0] != '\0')
+            return juce::String(cache.names[bank][slot]);
     }
     return "Program " + juce::String(slot).paddedLeft('0', 3);
 }
@@ -2502,14 +2518,20 @@ void AlesisQs61Processor::getStateInformation(juce::MemoryBlock& destData) {
         root.addChild(juce::ValueTree::fromXml(*abXml), -1, nullptr);
     }
 
-    // Hold boardMutex_ only for raw metadata/SRAM copy; base64 & XML serialization happen outside the lock.
+    // Hold boardMutex_ only for raw metadata/SRAM copy; pre-allocate buffers and run Base64/XML outside the lock.
     std::string romPathCopy;
     std::string romShaCopy;
     std::string sromPathCopy;
     std::string qcardAPathCopy;
     std::string qcardBPathCopy;
     std::string sf2PathCopy;
-    std::vector<uint8_t> sramCopy;
+    romPathCopy.reserve(256);
+    romShaCopy.reserve(64);
+    sromPathCopy.reserve(256);
+    qcardAPathCopy.reserve(256);
+    qcardBPathCopy.reserve(256);
+    sf2PathCopy.reserve(256);
+    std::vector<uint8_t> sramCopy(qs61::Qs61Board::kSramSize, 0u);
     {
         std::lock_guard<std::mutex> lock(boardMutex_);
         romPathCopy = romFilePath_;
@@ -2518,7 +2540,9 @@ void AlesisQs61Processor::getStateInformation(juce::MemoryBlock& destData) {
         qcardAPathCopy = qcardFilePath_[0];
         qcardBPathCopy = qcardFilePath_[1];
         sf2PathCopy = sf2FilePath_;
-        sramCopy = board_.sram;
+        const size_t copyBytes = std::min(sramCopy.size(), board_.sram.size());
+        if (copyBytes > 0u)
+            std::memcpy(sramCopy.data(), board_.sram.data(), copyBytes);
     }
 
     root.setProperty("romPath", juce::String(romPathCopy), nullptr);
@@ -3155,7 +3179,20 @@ void AlesisQs61Processor::rebuildPatchManagerBanks() {
         hasCardA = board_.hasQCard(0) || !qcardFilePath_[0].empty();
         decodeAllBankNamesLocked(board_, decodedNames);
     }
-    refreshProgramNameCache(decodedNames, hasRom);
+    if (programNameCacheBuf_ != nullptr) {
+        ProgramNameCache cache;
+        cache.hasRom = hasRom;
+        size_t bankIdx = 0;
+        while (bankIdx < 5u) {
+            size_t slotIdx = 0;
+            while (slotIdx < 128u) {
+                copyCStr(cache.names[bankIdx][slotIdx], decodedNames[bankIdx][slotIdx]);
+                ++slotIdx;
+            }
+            ++bankIdx;
+        }
+        programNameCacheBuf_->publish(cache);
+    }
 
     std::vector<suite::BankRecord> banks;
     auto addHwBank = [&](const juce::String& id, const juce::String& name, suite::BankKind kind,

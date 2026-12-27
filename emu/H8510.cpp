@@ -49,6 +49,15 @@ uint8_t H8510Cpu::fetch8() {
 }
 
 uint16_t H8510Cpu::fetch16() {
+    if (fastRom_ != nullptr && pc < 0xFFFFu) {
+        const uint32_t addr = (static_cast<uint32_t>(cp) << 16) | pc;
+        if ((addr < 0x00FE7Fu || (addr >= 0x010000u && addr < 0x0FFFFFu)) && (addr & 0x7FFFFu) < 0x7FFFFu) {
+            pc = static_cast<uint16_t>(pc + 2);
+            uint16_t raw = 0;
+            std::memcpy(&raw, fastRom_ + (addr & 0x7FFFFu), sizeof(raw));
+            return QS61_BSWAP16(raw);
+        }
+    }
     const uint16_t hi = fetch8();
     const uint16_t lo = fetch8();
     return static_cast<uint16_t>((hi << 8) | lo);

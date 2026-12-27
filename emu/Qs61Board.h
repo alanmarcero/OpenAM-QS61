@@ -78,6 +78,8 @@ public:
     std::map<uint32_t, uint64_t> unknownIoWrites;
 
     Qs61Board();
+    Qs61Board(const Qs61Board&) = delete;
+    Qs61Board& operator=(const Qs61Board&) = delete;
 
     // Callers must externally serialize ROM/QCard/SoundFont mutations against audio rendering and CPU stepping.
     // Sample ROM / QCard / SoundFont loaders invalidate SG voice caches only; call resetForBoot(true, ...) when

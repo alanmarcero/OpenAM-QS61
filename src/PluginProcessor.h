@@ -361,7 +361,6 @@ private:
                             int numSamples, float masterVolumeDb, int alignDelaySamples) noexcept;
     void emitOutgoingMidi(juce::MidiBuffer& midiMessages);
     void publishUiSnapshotLocked();
-    void refreshProgramNameCache(const std::array<std::array<std::string, 128>, 5>& names, bool hasRom);
     void restoreApvtsWithMasterLock(const juce::ValueTree& paramsTree, bool prevLock,
                                     bool hasPrevMasterVol, float prevMasterVolNorm);
 
@@ -472,9 +471,12 @@ private:
     std::atomic<int> savedEditorH_{ 0 };
     std::atomic<uint32_t> dirtyParamMask_{ 0 };
 
-    mutable std::mutex nameCacheMutex_;
-    bool nameCacheHasRom_ = false;
-    std::array<std::array<std::string, 128>, 5> cachedBankNames_{};
+    struct ProgramNameCache {
+        bool hasRom = false;
+        char names[5][128][12]{};
+    };
+    mutable std::unique_ptr<suite::TripleBuffer<ProgramNameCache>> programNameCacheBuf_ =
+        std::make_unique<suite::TripleBuffer<ProgramNameCache>>();
 
     juce::AudioProcessorValueTreeState apvts_;
     std::array<std::atomic<float>*, kNumParams> rawParams_{};

@@ -9,6 +9,8 @@
 
 namespace qs61 {
 
+class Qs61Panel;
+
 struct PortCallbacks {
     std::function<uint8_t(int)> readPort;          // portNum 1..8
     std::function<void(int, uint8_t)> writePort;   // portNum 1..8
@@ -136,6 +138,7 @@ public:
     uint8_t adcr = 0x7F;
 
     H8500Adc(H8510Intc& intc, std::function<int(int)> readChannel);
+    void setFastPanel(const Qs61Panel* panel) noexcept { fastPanel_ = panel; }
     void reset();
     void step(int cycles);
     bool hasPendingWork() const noexcept { return (adcsr & 0x20) != 0; }
@@ -148,6 +151,7 @@ private:
     mutable uint8_t readFlags_ = 0;
     H8510Intc& intc_;
     std::function<int(int)> readChannel_;
+    const Qs61Panel* fastPanel_ = nullptr;
 };
 
 /** Combined H8/510 On-Chip Peripheral Block (0x00FE80..0x00FF1F) */
@@ -173,6 +177,10 @@ public:
     uint8_t wdtTcnt = 0;
 
     explicit H8510Peripherals(PortCallbacks cb);
+    void setFastPanel(Qs61Panel* panel) noexcept {
+        fastPanel_ = panel;
+        adc.setFastPanel(panel);
+    }
     void reset();
     void step(int cycles);
     inline void stepFast(int cycles) {
@@ -191,6 +199,7 @@ private:
     void writePortReg(int p, uint8_t val);
 
     PortCallbacks cb_;
+    Qs61Panel* fastPanel_ = nullptr;
 };
 
 } // namespace qs61

@@ -1,4 +1,5 @@
 #include "H8510Periph.h"
+#include "FrontPanel.h"
 #include <algorithm>
 
 namespace qs61 {
@@ -448,15 +449,26 @@ void H8500Adc::step(int cycles) {
     if (scan) {
         const int base = ch & 4;
         const int count = (ch & 3) + 1;
-        for (int i = 0; i < count; ++i) {
-            const int raw = readChannel_ ? readChannel_(base + i) : 0;
+        int idx = 0;
+        while (idx < count) {
+            int raw = 0;
+            if (fastPanel_ != nullptr)
+                raw = fastPanel_->readAdc(base + idx);
+            if (fastPanel_ == nullptr && readChannel_)
+                raw = readChannel_(base + idx);
             const int v = std::clamp(raw, 0, 1023);
-            addr_[i] = static_cast<uint16_t>((v << 6) & 0xFFC0);
+            addr_[static_cast<size_t>(idx)] = static_cast<uint16_t>((v << 6) & 0xFFC0);
+            ++idx;
         }
         adcsr |= 0x80;
         convCycles_ = 512;
-    } else {
-        const int raw = readChannel_ ? readChannel_(ch) : 0;
+    }
+    if (!scan) {
+        int raw = 0;
+        if (fastPanel_ != nullptr)
+            raw = fastPanel_->readAdc(ch);
+        if (fastPanel_ == nullptr && readChannel_)
+            raw = readChannel_(ch);
         const int v = std::clamp(raw, 0, 1023);
         addr_[ch & 3] = static_cast<uint16_t>((v << 6) & 0xFFC0);
         adcsr = static_cast<uint8_t>((adcsr | 0x80) & ~0x20);
@@ -541,13 +553,21 @@ void H8510Peripherals::step(int cycles) {
 }
 
 uint8_t H8510Peripherals::readPortReg(int p) {
-    const uint8_t ext = cb_.readPort ? cb_.readPort(p) : 0xFF;
+    uint8_t ext = 0xFF;
+    if (fastPanel_ != nullptr)
+        ext = fastPanel_->readPort(p);
+    if (fastPanel_ == nullptr && cb_.readPort)
+        ext = cb_.readPort(p);
     const uint8_t d = ddr[p];
     return static_cast<uint8_t>((dr[p] & d) | (ext & ~d));
 }
 
 void H8510Peripherals::writePortReg(int p, uint8_t val) {
     dr[p] = val;
+    if (fastPanel_ != nullptr) {
+        fastPanel_->writePort(p, val);
+        return;
+    }
     if (cb_.writePort) cb_.writePort(p, val);
 }
 
@@ -563,7 +583,12 @@ uint8_t H8510Peripherals::read8(uint32_t addr) {
         case 0xFE87: return readPortReg(4);
         case 0xFE8A: return readPortReg(5);
         case 0xFE8B: return readPortReg(6);
-        case 0xFE8E: return cb_.readPort ? cb_.readPort(7) : 0xFF;
+        case 0xFE8E:
+            if (fastPanel_ != nullptr)
+                return fastPanel_->readPort(7);
+            if (cb_.readPort)
+                return cb_.readPort(7);
+            return 0xFF;
         case 0xFE8F: return readPortReg(8);
         default: break;
     }

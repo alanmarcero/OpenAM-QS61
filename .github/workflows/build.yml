@@ -46,7 +46,7 @@ jobs:
 
       - name: Configure (Windows)
         if: runner.os == 'Windows'
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DQS61_BUILD_PLUGIN=ON -DQS61_SNAPSHOT=OFF
+        run: cmake -B build -T ClangCL -DCMAKE_BUILD_TYPE=Release -DQS61_BUILD_PLUGIN=ON -DQS61_SNAPSHOT=OFF
 
       - name: Configure (macOS / Linux)
         if: runner.os != 'Windows'
@@ -89,6 +89,8 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item -Recurse "build/OpenAMQS61_artefacts/Release/Standalone/OpenAM-QS61.exe" dist/
           Copy-Item -Recurse "build/OpenAMQS61_artefacts/Release/VST3/OpenAM-QS61.vst3" dist/
+          $vst3Bin = Get-ChildItem "dist/OpenAM-QS61.vst3/Contents/x86_64-win/*.vst3" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 } | Select-Object -First 1
+          if (-not $vst3Bin) { throw "Missing or empty packaged Windows VST3 binary in dist/OpenAM-QS61.vst3/Contents/x86_64-win" }
           if (Test-Path "build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap") { Copy-Item -Recurse "build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap" dist/ }
           Compress-Archive -Path dist/* -DestinationPath "OpenAM-QS61-${{ matrix.name }}.zip"
 

@@ -1,5 +1,8 @@
 # OpenAM-QS61 changes
 
+## 1.3.7
+- Switched Windows builds to `ClangCL` (`/O2 /clang:-O3`), added `H8/510` fast-memory and direct peripheral panel dispatch, hoisted `SG` ASIC atomic loads out of the 64-voice inner loop, and made `getProgramName` lock-free via the UI snapshot triple buffer.
+
 ## 1.3.6
 - Displayed the plugin version (`v1.3.6`) in the bottom-right corner of the status bar, clear of hover readouts and the window resize grip.
 - Excluded Python host processes (`python`, `python3*`, `pythonw`) from standalone last-session state persistence.
