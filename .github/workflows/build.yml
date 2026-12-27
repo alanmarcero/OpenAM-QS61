@@ -66,6 +66,22 @@ jobs:
             ./build/test_h8510
           fi
 
+      - name: Validate VST3 with pluginval (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vst3 = "build\OpenAMQS61_artefacts\Release\VST3\OpenAM-QS61.vst3"
+          if (-not (Test-Path $vst3)) { throw "Missing Release VST3 bundle: $vst3" }
+          $vst3Bin = Get-ChildItem "$vst3\Contents\x86_64-win\*.vst3" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 } | Select-Object -First 1
+          if (-not $vst3Bin) { throw "Missing or empty VST3 binary inside $vst3\Contents\x86_64-win" }
+          for ($i = 1; $i -le 6; $i++) {
+            try { Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip" -OutFile pluginval.zip; Expand-Archive pluginval.zip -DestinationPath pluginval -Force; break }
+            catch { if ($i -eq 6) { throw }; Start-Sleep -Seconds 10 }
+          }
+          $p = Start-Process -FilePath pluginval\pluginval.exe -ArgumentList '--strictness-level','8','--timeout-ms','600000','--output-dir','pluginval-log','--validate',"`"$vst3`"" -Wait -PassThru -NoNewWindow
+          Get-ChildItem pluginval-log -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName | Select-Object -Last 60 }
+          if ($p.ExitCode -ne 0) { throw "pluginval failed ($($p.ExitCode))" }
+
       - name: Package Windows artifacts
         if: runner.os == 'Windows'
         shell: pwsh

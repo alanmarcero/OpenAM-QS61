@@ -742,6 +742,10 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
                 scanRomLbl(*ed);
                 ed->setSettingsOverlayVisible(false);
                 check(maxRomLblH >= 180, "ExtendedSettingsDialog Interface & HW ROM status label has >= 180 px height");
+
+                suite::HoverInfoBar bar;
+                check(bar.versionText() == juce::String("v") + JucePlugin_VersionString,
+                      "HoverInfoBar defaults to v" JucePlugin_VersionString);
             }
         }
     }

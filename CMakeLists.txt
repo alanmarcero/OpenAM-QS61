@@ -154,6 +154,7 @@ if(QS61_BUILD_PLUGIN)
             JUCE_REPORT_APP_USAGE=0
             JUCE_STANDALONE_APPLICATION=1
             JucePlugin_Build_Standalone=0
+            JucePlugin_VersionString="${QS61_VERSION}"
             JUCE_PLUGINHOST_VST3=1
             JUCE_MODAL_LOOPS_PERMITTED=1)
         target_link_libraries(OpenAMQS61Shot PRIVATE

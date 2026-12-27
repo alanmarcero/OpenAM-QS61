@@ -1,5 +1,10 @@
 # OpenAM-QS61 changes
 
+## 1.3.6
+- Displayed the plugin version (`v1.3.6`) in the bottom-right corner of the status bar, clear of hover readouts and the window resize grip.
+- Excluded Python host processes (`python`, `python3*`, `pythonw`) from standalone last-session state persistence.
+- Hardened Windows CI validation to verify the Release VST3 binary exists and fails the job if `pluginval` returns a non-zero exit code.
+
 ## 1.3.5
 - Centered the pitch wheel and released held notes when hiding the keybed, panicking, or closing overlays, and made `Esc` close Browser and Settings overlays before triggering panic.
 - Direct value entry pre-fills and parses formatted parameter values (including bipolar pitch wheel percentages), and resetting to default clears active MIDI CC overrides.
