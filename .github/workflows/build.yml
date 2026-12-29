@@ -92,6 +92,18 @@ jobs:
           $vst3Bin = Get-ChildItem "dist/OpenAM-QS61.vst3/Contents/x86_64-win/*.vst3" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 } | Select-Object -First 1
           if (-not $vst3Bin) { throw "Missing or empty packaged Windows VST3 binary in dist/OpenAM-QS61.vst3/Contents/x86_64-win" }
           if (Test-Path "build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap") { Copy-Item -Recurse "build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap" dist/ }
+          Copy-Item README.md, LICENSE, THIRD_PARTY.md dist/
+          New-Item -ItemType Directory -Force dist/licenses | Out-Null
+          if (Test-Path "licenses") { Copy-Item -Recurse licenses/* dist/licenses/ }
+          if (Test-Path "fonts") { Get-ChildItem fonts/OFL-*.txt -ErrorAction SilentlyContinue | Copy-Item -Destination dist/licenses/ }
+          foreach ($rel in @("LICENSE.md","modules/juce_graphics/image_formats/jpglib/README","modules/juce_core/zip/zlib/README")) {
+            $src = "build/_deps/juce-src/$rel"
+            if (Test-Path $src) {
+              $dst = "dist/licenses/JUCE/$rel"
+              New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+              Copy-Item $src $dst
+            }
+          }
           Compress-Archive -Path dist/* -DestinationPath "OpenAM-QS61-${{ matrix.name }}.zip"
 
       - name: Package macOS / Linux artifacts
@@ -107,6 +119,16 @@ jobs:
           if [ -d build/OpenAMQS61_artefacts/LV2 ]; then cp -R build/OpenAMQS61_artefacts/LV2/* dist/; fi
           if [ -e build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap ]; then cp -R build/OpenAMQS61_artefacts/Release/CLAP/OpenAM-QS61.clap dist/; fi
           if [ -e build/OpenAMQS61_artefacts/CLAP/OpenAM-QS61.clap ]; then cp -R build/OpenAMQS61_artefacts/CLAP/OpenAM-QS61.clap dist/; fi
+          cp README.md LICENSE THIRD_PARTY.md dist/
+          mkdir -p dist/licenses
+          if [ -d licenses ]; then cp -R licenses/* dist/licenses/; fi
+          for f in fonts/OFL-*.txt; do [ -f "$f" ] && cp "$f" dist/licenses/; done
+          for rel in LICENSE.md modules/juce_graphics/image_formats/jpglib/README modules/juce_core/zip/zlib/README; do
+            if [ -f "build/_deps/juce-src/$rel" ]; then
+              mkdir -p "dist/licenses/JUCE/$(dirname "$rel")"
+              cp "build/_deps/juce-src/$rel" "dist/licenses/JUCE/$rel"
+            fi
+          done
           (cd dist && zip -r -y "../OpenAM-QS61-${{ matrix.name }}.zip" .)
 
       - uses: actions/upload-artifact@v4
