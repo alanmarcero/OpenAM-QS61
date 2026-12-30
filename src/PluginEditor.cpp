@@ -41,8 +41,18 @@ AlesisQs61Editor::AlesisQs61Editor(AlesisQs61Processor& proc)
         setInspectorVisible(visible);
     };
     panel_.onHoverInfo = [this](const juce::String& n, const juce::String& v, int cc, bool lck, bool lrn, const juce::String& d) {
-        if (n.isEmpty()) hoverBar_.clearInfo();
-        else             hoverBar_.setInfo(n, v, cc, lck, lrn, d);
+        if (processor_.midiCc().isLearning()) {
+            hoverBar_.setInfo(processor_.midiCc().learningDisplayName(), "", -1, false, true,
+                              "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+            wasLearningHover_ = true;
+            return;
+        }
+        wasLearningHover_ = false;
+        if (n.isEmpty()) {
+            hoverBar_.clearInfo();
+            return;
+        }
+        hoverBar_.setInfo(n, v, cc, lck, lrn, d);
     };
 
     suite::SuiteToolbar::Callbacks cb;
@@ -398,6 +408,16 @@ void AlesisQs61Editor::timerCallback() {
     suiteToolbar_->setMasterState(ext.rt.masterVolumeDb, ext.rt.limiterMode, ext.rt.lockMasterSection);
     suiteToolbar_->setKeyboardVisibleState(keyboardVisible_);
     suiteToolbar_->updateTelemetry(s.peakL, s.peakR, s.limiterGrDb, s.clipped, s.hw.sg.activeCount, s.cpuLoadPct);
+    if (processor_.midiCc().isLearning()) {
+        hoverBar_.setInfo(processor_.midiCc().learningDisplayName(), "", -1, false, true,
+                          "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+        wasLearningHover_ = true;
+        return;
+    }
+    if (wasLearningHover_) {
+        wasLearningHover_ = false;
+        hoverBar_.clearInfo();
+    }
 }
 
 void AlesisQs61Editor::paint(juce::Graphics& g) {
@@ -480,6 +500,10 @@ void AlesisQs61Editor::focusLost(FocusChangeType /*cause*/) {
 
 bool AlesisQs61Editor::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
+        if (processor_.midiCc().isLearning()) {
+            processor_.midiCc().cancelLearn();
+            return true;
+        }
         if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
             setBrowserOverlayVisible(false);
             return true;

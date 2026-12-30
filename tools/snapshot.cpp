@@ -747,6 +747,87 @@ int runUiSuiteVerification(AlesisQs61Processor& proc) {
                 check(bar.versionText() == juce::String("v") + JucePlugin_VersionString,
                       "HoverInfoBar defaults to v" JucePlugin_VersionString);
             }
+
+            // MIDI Learn: arming, CC 120/121/123/124 guard, CC 0-119 capture, immediate apply, flushHostNotification, unlearn, banner & Esc cancel
+            {
+                auto learnExt = proc2.getExtendedSettings();
+                learnExt.rt.midiChannelFilter = 0;
+                learnExt.rt.ignoreProgramChange = true;
+                proc2.applyExtendedSettings(learnExt);
+
+                proc2.midiCc().assignCc("ctrl_a", -1);
+                proc2.midiCc().setMappingRange("ctrl_a", 0.0f, 1.0f, false, 0.0f);
+                proc2.midiCc().resetParamToDefault("ctrl_a");
+                const int childrenBefore = ed->getNumChildComponents();
+                proc2.midiCc().startLearn("ctrl_a", &panel);
+                check(proc2.midiCc().isLearning("ctrl_a"), "MIDI Learn arms ctrl_a");
+                check(proc2.midiCc().learningDisplayName() == "Controller A",
+                      "learningDisplayName() returns friendly Controller A name");
+                check(ed->getNumChildComponents() == childrenBefore + 1,
+                      "startLearn attaches LearnBanner to AudioProcessorEditor");
+
+                // Channel Mode Messages (CC 120, 121, 123, 124) must never hijack armed MIDI Learn.
+                {
+                    juce::AudioBuffer<float> buf(2, 128);
+                    juce::MidiBuffer midi;
+                    midi.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+                    midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 16);
+                    midi.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 32);
+                    midi.addEvent(juce::MidiMessage::controllerEvent(1, 124, 0), 48);
+                    proc2.processBlock(buf, midi);
+                }
+                check(proc2.midiCc().isLearning("ctrl_a") && proc2.midiCc().assignment("ctrl_a") == -1,
+                      "CC 120/121/123/124 ignored during armed MIDI Learn");
+
+                // Capture CC 74 through processBlock and immediately apply value.
+                {
+                    juce::AudioBuffer<float> buf(2, 128);
+                    juce::MidiBuffer midi;
+                    midi.addEvent(juce::MidiMessage::controllerEvent(1, 74, 100), 8);
+                    proc2.processBlock(buf, midi);
+                }
+                const float expectedNorm = 100.0f / 127.0f;
+                check(!proc2.midiCc().isLearning() && proc2.midiCc().assignment("ctrl_a") == 74,
+                      "CC 74 captured onto ctrl_a through processBlock");
+                check(std::fabs(proc2.midiCc().valueFor("ctrl_a") - expectedNorm) < 0.02f
+                          && std::fabs(proc2.getUiSnapshot(false).sliderA - expectedNorm) < 0.02f,
+                      "Captured CC 74 immediately applies value to ctrl_a and UI snapshot");
+                check(proc2.midiCc().flushHostNotification(), "flushHostNotification() fires once after capture");
+                check(!proc2.midiCc().flushHostNotification(), "flushHostNotification() clears dirty flag");
+
+                // CC 0 (Bank Select MSB) can be learned even when ignoreProgramChange is enabled.
+                proc2.midiCc().startLearn("ctrl_c", &panel);
+                {
+                    juce::AudioBuffer<float> buf(2, 128);
+                    juce::MidiBuffer midi;
+                    midi.addEvent(juce::MidiMessage::controllerEvent(1, 0, 64), 8);
+                    proc2.processBlock(buf, midi);
+                }
+                check(!proc2.midiCc().isLearning() && proc2.midiCc().assignment("ctrl_c") == 0,
+                      "CC 0 captured through processBlock while ignoreProgramChange is enabled");
+                (void)proc2.midiCc().flushHostNotification();
+
+                // Unlearn restores host value cleanly on next block.
+                proc2.midiCc().assignCc("ctrl_a", -1);
+                proc2.midiCc().assignCc("ctrl_c", -1);
+                {
+                    juce::AudioBuffer<float> buf(2, 128);
+                    juce::MidiBuffer midi;
+                    proc2.processBlock(buf, midi);
+                }
+                check(proc2.midiCc().assignment("ctrl_a") == -1
+                          && std::fabs(proc2.getUiSnapshot(false).sliderA) < 0.02f,
+                      "MIDI Unlearn clears CC mapping and restores host value to DSP/UI");
+
+                // Esc cancels active MIDI Learn and dismisses LearnBanner.
+                proc2.midiCc().startLearn("mod_wheel", &panel);
+                check(proc2.midiCc().isLearning("mod_wheel"), "MIDI Learn arms mod_wheel");
+                check(ed->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)),
+                      "Esc handled while MIDI Learn is armed");
+                check(!proc2.midiCc().isLearning(), "Esc cancels armed MIDI Learn");
+                check(ed->getNumChildComponents() == childrenBefore,
+                      "Cancelling MIDI Learn dismisses LearnBanner from editor");
+            }
         }
     }
 

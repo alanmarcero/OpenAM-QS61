@@ -1,5 +1,9 @@
 # OpenAM-QS61 changes
 
+## 1.3.8
+- Add top-level MIDI Learn and MIDI Unlearn items to every parameter right-click menu, an in-editor MIDI Learn status and confirmation banner (Esc or click to cancel), and friendly parameter names in the hover info bar while learning.
+- Prioritize Esc to cancel active MIDI Learn before closing overlays or triggering panic, and ignore MIDI Channel Mode Messages (CC 120-127) during MIDI Learn.
+
 ## 1.3.7
 - Switched Windows builds to `ClangCL` (`/O2 /clang:-O3`), added `H8/510` fast-memory and direct peripheral panel dispatch, hoisted `SG` ASIC atomic loads out of the 64-voice inner loop, and made `getProgramName` lock-free via the UI snapshot triple buffer.
 

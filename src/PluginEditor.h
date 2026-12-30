@@ -64,6 +64,7 @@ private:
     bool keyboardVisible_ = true;
     bool qwertyEnabled_ = false;
     bool showHoverBar_ = true;
+    bool wasLearningHover_ = false;
     bool dragHover_ = false;
     bool auditionActive_ = false;
     std::array<bool, 128> qwertyDown_{};
